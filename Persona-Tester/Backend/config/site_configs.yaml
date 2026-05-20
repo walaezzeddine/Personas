@@ -1,0 +1,146 @@
+# Site Configurations
+# Externalized configuration for site-specific credentials, selectors, and URLs
+# This replaces hardcoded values in persona_agent.py
+
+parabank:
+  url_patterns:
+    - "parabank"
+  default_credentials:
+    username: "john"
+    password: "demo"
+  selectors:
+    username_input: "input[name='username']"
+    password_input: "input[type='password']"
+    login_button: "input[type='submit'][value='Log In']"
+    register_link: "a[href='register.htm']"
+    from_account: "#fromAccountId"
+    to_account: "#toAccountId"
+    transfer_button: "input[type='submit'][value='Transfer']"
+    billpay_button: "input[type='submit'][value='Send Payment']"
+  urls:
+    homepage: "/parabank/index.htm"
+    register: "/parabank/register.htm"
+    transfer: "/parabank/transfer.htm"
+    billpay: "/parabank/billpay.htm"
+    transactions: "/parabank/findTransactions.htm"
+    activity: "/parabank/activity.htm"
+  max_steps:
+    base: 35
+    transfer_rapide: 20
+    transfer_prudent: 30
+    billpay: 30
+    transactions: 35
+
+demoblaze:
+  url_patterns:
+    - "demoblaze"
+  default_credentials: {}
+  selectors:
+    phones_category: "a[href='#'][onclick*='phones']"
+    laptops_category: "a[href='#'][onclick*='laptop']"
+    monitors_category: "a[href='#'][onclick*='monitors']"
+    add_to_cart: "a[href='#'][onclick*='cart']"
+    cart_link: "a[href='cart.html']"
+    product_name: ".name"
+    product_price: ".price"
+  urls:
+    homepage: "https://www.demoblaze.com"
+    cart: "https://www.demoblaze.com/cart.html"
+  max_steps:
+    base: 25
+    rapide: 12
+    prudent: 25
+
+booking:
+  url_patterns:
+    - "booking.com"
+  default_credentials: {}
+  selectors:
+    search_input: "input[placeholder*='Où allez-vous'], input[placeholder*='destination']"
+    date_picker: "[data-testid='date-input-field']"
+    search_button: "button[type='submit'], [data-testid='searchbox-submit']"
+    sort_dropdown: "[data-testid='sort-selector']"
+    sort_lowest_price: "button:contains('Prix : plus bas'), button:contains('Lowest price')"
+    close_modal: "[aria-label*='close'], .modal-close, .ui-dialog-titlebar-close"
+  urls:
+    homepage: "https://www.booking.com"
+    help: "https://secure.booking.com/help.html"
+    account: "https://account.booking.com/sign-in"
+  max_steps:
+    base: 50
+    rapide: 25
+    prudent: 50
+  allowed_navigation_prefixes:
+    - "https://www.booking.com"
+    - "https://secure.booking.com"
+    - "https://account.booking.com"
+
+wallstreetsurvivor:
+  url_patterns:
+    - "wallstreetsurvivor"
+  default_credentials:
+    username: ""
+    password: ""
+  selectors:
+    search_field: ".qmod-symbollookup, input[placeholder*='Search'], input[placeholder*='symbol']"
+    login_link: "a[href*='/login'], a:contains('Login')"
+    buy_button: "button:contains('Buy'), a:contains('Buy'), .buy-button"
+    trade_button: "button:contains('Trade'), a:contains('Trade')"
+    portfolio_link: "a[href*='/portfolio']"
+    quotes_link: "a[href*='/quotes']"
+    close_modal: ".ui-dialog-titlebar-close, .close, .modal-close, [aria-label*=close]"
+  urls:
+    homepage: "https://www.wallstreetsurvivor.com"
+    login: "https://www.wallstreetsurvivor.com/login"
+    quotes: "https://app.wallstreetsurvivor.com/quotes/quotesv2"
+    portfolio: "https://app.wallstreetsurvivor.com/account/portfolio"
+    dashboard: "https://app.wallstreetsurvivor.com/account/dashboard"
+  allowed_navigation_prefixes:
+    - "https://www.wallstreetsurvivor.com"
+    - "https://app.wallstreetsurvivor.com"
+  max_steps:
+    base: 45
+    logged_in: 30
+    login_required: 20
+
+# Generic fallback for unknown sites
+generic:
+  url_patterns: []
+  default_credentials: {}
+  selectors: {}
+  urls: {}
+  max_steps:
+    base: 30
+    rapide: 20
+    prudent: 40
+
+# Stock symbols mapping (for Wall Street Survivor)
+stock_symbols:
+  MICROSOFT: "MSFT"
+  MSFT: "MSFT"
+  AMD: "AMD"
+  NVIDIA: "NVDA"
+  NVDA: "NVDA"
+  APPLE: "AAPL"
+  AAPL: "AAPL"
+  TESLA: "TSLA"
+  TSLA: "TSLA"
+  GOOGLE: "GOOGL"
+  GOOGL: "GOOGL"
+  AMAZON: "AMZN"
+  AMZN: "AMZN"
+  META: "META"
+  FACEBOOK: "META"
+
+# Step limits by site type
+step_limits:
+  e-commerce: 20
+  banking: 25
+  saas: 40
+  marketing: 40
+  other: 30
+  # Special cases
+  booking: 50
+  wallstreet: 45
+  demoblaze: 25
+  parabank: 35

@@ -1,0 +1,219 @@
+- generic [ref=e2]:
+  - generic [ref=e12]:
+    - generic [ref=e14]:
+      - generic [ref=e15]:
+        - generic [ref=e16]: We use cookies
+        - img [ref=e17]
+      - generic [ref=e19]:
+        - generic [ref=e20]: This site uses essential cookies only. See our Cookie Policy for more information.
+        - link "Learn more" [ref=e21] [cursor=pointer]:
+          - /url: https://scheme-management.s3.eu-west-2.amazonaws.com/QA/Scheme+Manager+Platform+_Cookie+Notice+_V3-010925.pdf
+      - button "Close" [ref=e23]
+    - generic [ref=e24]:
+      - complementary [ref=e25]:
+        - generic [ref=e26]:
+          - generic [ref=e27]:
+            - link "Scheme Manager" [ref=e29] [cursor=pointer]:
+              - /url: /forms
+              - generic [ref=e31]: Scheme Manager
+            - button "Collapse sidebar" [ref=e32]:
+              - img
+              - generic [ref=e33]: Collapse sidebar
+          - navigation [ref=e35]:
+            - link "Projects" [ref=e36] [cursor=pointer]:
+              - /url: /projects
+              - img [ref=e37]
+              - generic [ref=e40]: Projects
+            - link "M&R Reports" [ref=e41] [cursor=pointer]:
+              - /url: /mr-reports
+              - img [ref=e42]
+              - generic [ref=e45]: M&R Reports
+            - link "Funding Rounds" [ref=e46] [cursor=pointer]:
+              - /url: /funding-rounds
+              - img [ref=e47]
+              - generic [ref=e50]: Funding Rounds
+            - link "Form Builder" [ref=e51] [cursor=pointer]:
+              - /url: /forms
+              - img [ref=e52]
+              - generic [ref=e55]: Form Builder
+            - link "Users" [ref=e56] [cursor=pointer]:
+              - /url: /users
+              - img [ref=e57]
+              - generic [ref=e60]: Users
+      - main [ref=e61]:
+        - generic [ref=e62]:
+          - img "DESNZ Logo" [ref=e66]
+          - generic [ref=e67]:
+            - button "b" [ref=e68]:
+              - generic [ref=e70]: b
+            - button "Toggle theme" [ref=e71]:
+              - img
+              - generic [ref=e72]: Toggle theme
+        - generic [ref=e73]:
+          - generic [ref=e75]:
+            - link "Home" [ref=e76] [cursor=pointer]:
+              - /url: /
+              - img [ref=e77]
+              - generic [ref=e80]: Home
+            - img [ref=e82]
+            - generic [ref=e84]:
+              - img [ref=e86]
+              - text: Form Builder
+            - img [ref=e448]
+            - generic [ref=e450]: New Form
+          - generic [ref=e89]:
+            - generic [ref=e451]:
+              - generic [ref=e452]:
+                - generic [ref=e453]:
+                  - button "Back to forms" [ref=e454]:
+                    - img
+                    - generic [ref=e455]: Back to forms
+                  - generic [ref=e456]:
+                    - heading "Create New Form" [level=1] [ref=e457]
+                    - generic [ref=e460]: DRAFT
+                - generic [ref=e461]:
+                  - button "Publish Form" [ref=e462]:
+                    - img
+                    - text: Publish Form
+                  - button "Save Form" [disabled]:
+                    - img
+                    - text: Save Form
+              - generic [ref=e463]:
+                - generic [ref=e464]:
+                  - generic [ref=e465]:
+                    - text: Form Name
+                    - generic [ref=e466]: "*"
+                  - textbox "Form Name *" [ref=e467]:
+                    - /placeholder: Enter form name
+                - generic [ref=e468]:
+                  - generic [ref=e469]: Description
+                  - textbox "Description" [ref=e470]:
+                    - /placeholder: Enter form description
+                - generic [ref=e471]:
+                  - generic [ref=e472]:
+                    - text: Form Type
+                    - generic [ref=e473]: "*"
+                  - combobox "Form Type *" [ref=e474]:
+                    - generic: Application
+                    - img
+                - generic [ref=e475]:
+                  - generic [ref=e476]:
+                    - text: Application Type
+                    - generic [ref=e477]: "*"
+                  - combobox [ref=e478]:
+                    - generic: Select Application type
+                    - img
+              - generic [ref=e479]:
+                - tablist [ref=e480]:
+                  - tab "Form Editor" [selected] [ref=e481]
+                  - tab "Preview" [ref=e482]
+                  - tab "JSON" [ref=e483]
+                - tabpanel "Form Editor" [ref=e484]:
+                  - generic [ref=e485]:
+                    - generic [ref=e486]:
+                      - heading "Form Components" [level=2] [ref=e488]
+                      - paragraph [ref=e492]: Drag components here or use the panel on the right to add components.
+                    - generic [ref=e493]:
+                      - heading "Component Options" [level=2] [ref=e495]
+                      - generic [ref=e497]:
+                        - tablist [ref=e498]:
+                          - tab "Add" [selected] [ref=e499]
+                          - tab "Edit" [disabled]
+                        - tabpanel "Add" [ref=e501]:
+                          - generic [ref=e502]:
+                            - heading "Available Components" [level=3] [ref=e503]
+                            - generic [ref=e504]:
+                              - button "Form Step Add a new step for multi-step forms" [ref=e505]:
+                                - generic [ref=e506]:
+                                  - img [ref=e508]
+                                  - generic [ref=e512]:
+                                    - heading "Form Step" [level=4] [ref=e513]
+                                    - paragraph [ref=e514]: Add a new step for multi-step forms
+                                  - img [ref=e515]
+                              - button "Form Section Collapsible section to group related fields" [ref=e522]:
+                                - generic [ref=e523]:
+                                  - img [ref=e525]
+                                  - generic [ref=e527]:
+                                    - heading "Form Section" [level=4] [ref=e528]
+                                    - paragraph [ref=e529]: Collapsible section to group related fields
+                                  - img [ref=e530]
+                              - button "Text Input Single line text input field" [ref=e537]:
+                                - generic [ref=e538]:
+                                  - img [ref=e540]
+                                  - generic [ref=e541]:
+                                    - heading "Text Input" [level=4] [ref=e542]
+                                    - paragraph [ref=e543]: Single line text input field
+                                  - img [ref=e544]
+                              - button "Paragraph Input Multi-line text input with character counter" [ref=e551]:
+                                - generic [ref=e552]:
+                                  - img [ref=e554]
+                                  - generic [ref=e555]:
+                                    - heading "Paragraph Input" [level=4] [ref=e556]
+                                    - paragraph [ref=e557]: Multi-line text input with character counter
+                                  - img [ref=e558]
+                              - button "Number Input Numeric input field with optional constraints" [ref=e565]:
+                                - generic [ref=e566]:
+                                  - img [ref=e568]
+                                  - generic [ref=e571]:
+                                    - heading "Number Input" [level=4] [ref=e572]
+                                    - paragraph [ref=e573]: Numeric input field with optional constraints
+                                  - img [ref=e574]
+                              - button "Date Picker Date selection field" [ref=e581]:
+                                - generic [ref=e582]:
+                                  - img [ref=e584]
+                                  - generic [ref=e586]:
+                                    - heading "Date Picker" [level=4] [ref=e587]
+                                    - paragraph [ref=e588]: Date selection field
+                                  - img [ref=e589]
+                              - button "Date & Time Date and time selection field" [ref=e596]:
+                                - generic [ref=e597]:
+                                  - img [ref=e599]
+                                  - generic [ref=e602]:
+                                    - heading "Date & Time" [level=4] [ref=e603]
+                                    - paragraph [ref=e604]: Date and time selection field
+                                  - img [ref=e605]
+                              - button "Dropdown Dropdown selection with configurable options" [ref=e612]:
+                                - generic [ref=e613]:
+                                  - img [ref=e615]
+                                  - generic [ref=e616]:
+                                    - heading "Dropdown" [level=4] [ref=e617]
+                                    - paragraph [ref=e618]: Dropdown selection with configurable options
+                                  - img [ref=e619]
+                              - button "Checkbox Single or multiple checkbox options" [ref=e626]:
+                                - generic [ref=e627]:
+                                  - img [ref=e629]
+                                  - generic [ref=e632]:
+                                    - heading "Checkbox" [level=4] [ref=e633]
+                                    - paragraph [ref=e634]: Single or multiple checkbox options
+                                  - img [ref=e635]
+                              - button "Radio Buttons Mutually exclusive radio button options" [ref=e642]:
+                                - generic [ref=e643]:
+                                  - img [ref=e645]
+                                  - generic [ref=e647]:
+                                    - heading "Radio Buttons" [level=4] [ref=e648]
+                                    - paragraph [ref=e649]: Mutually exclusive radio button options
+                                  - img [ref=e650]
+                              - button "Data Grid Excel-like grid for tabular data entry" [ref=e657]:
+                                - generic [ref=e658]:
+                                  - img [ref=e660]
+                                  - generic [ref=e662]:
+                                    - heading "Data Grid" [level=4] [ref=e663]
+                                    - paragraph [ref=e664]: Excel-like grid for tabular data entry
+                                  - img [ref=e665]
+                              - button "Advanced Data Grid Excel-like grid for tabular data entry with advanced options" [ref=e672]:
+                                - generic [ref=e673]:
+                                  - img [ref=e675]
+                                  - generic [ref=e677]:
+                                    - heading "Advanced Data Grid" [level=4] [ref=e678]
+                                    - paragraph [ref=e679]: Excel-like grid for tabular data entry with advanced options
+                                  - img [ref=e680]
+                              - button "Information Text Display informative text to guide users" [ref=e687]:
+                                - generic [ref=e688]:
+                                  - img [ref=e690]
+                                  - generic [ref=e692]:
+                                    - heading "Information Text" [level=4] [ref=e693]
+                                    - paragraph [ref=e694]: Display informative text to guide users
+                                  - img [ref=e695]
+            - status [ref=e702]
+  - region "Notifications (F8)":
+    - list

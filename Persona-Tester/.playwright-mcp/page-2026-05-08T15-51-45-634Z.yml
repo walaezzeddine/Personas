@@ -1,0 +1,325 @@
+- generic [ref=e2]:
+  - generic [ref=e12]:
+    - generic [ref=e14]:
+      - generic [ref=e15]:
+        - generic [ref=e16]: We use cookies
+        - img [ref=e17]
+      - generic [ref=e19]:
+        - generic [ref=e20]: This site uses essential cookies only. See our Cookie Policy for more information.
+        - link "Learn more" [ref=e21] [cursor=pointer]:
+          - /url: https://scheme-management.s3.eu-west-2.amazonaws.com/QA/Scheme+Manager+Platform+_Cookie+Notice+_V3-010925.pdf
+      - button "Close" [ref=e23]
+    - generic [ref=e24]:
+      - complementary [ref=e25]:
+        - generic [ref=e26]:
+          - generic [ref=e27]:
+            - link "Scheme Manager" [ref=e29] [cursor=pointer]:
+              - /url: /forms
+              - generic [ref=e31]: Scheme Manager
+            - button "Collapse sidebar" [ref=e32]:
+              - img
+              - generic [ref=e33]: Collapse sidebar
+          - navigation [ref=e35]:
+            - link "Projects" [ref=e36] [cursor=pointer]:
+              - /url: /projects
+              - img [ref=e37]
+              - generic [ref=e40]: Projects
+            - link "M&R Reports" [ref=e41] [cursor=pointer]:
+              - /url: /mr-reports
+              - img [ref=e42]
+              - generic [ref=e45]: M&R Reports
+            - link "Funding Rounds" [ref=e46] [cursor=pointer]:
+              - /url: /funding-rounds
+              - img [ref=e47]
+              - generic [ref=e50]: Funding Rounds
+            - link "Form Builder" [ref=e51] [cursor=pointer]:
+              - /url: /forms
+              - img [ref=e52]
+              - generic [ref=e55]: Form Builder
+            - link "Users" [active] [ref=e56] [cursor=pointer]:
+              - /url: /users
+              - img [ref=e57]
+              - generic [ref=e60]: Users
+      - main [ref=e61]:
+        - generic [ref=e62]:
+          - img "DESNZ Logo" [ref=e66]
+          - generic [ref=e67]:
+            - button "b" [ref=e68]:
+              - generic [ref=e70]: b
+            - button "Toggle theme" [ref=e71]:
+              - img
+              - generic [ref=e72]: Toggle theme
+        - generic [ref=e73]:
+          - generic [ref=e75]:
+            - link "Home" [ref=e76] [cursor=pointer]:
+              - /url: /
+              - img [ref=e77]
+              - generic [ref=e80]: Home
+            - img [ref=e82]
+            - generic [ref=e1671]: Users
+          - generic [ref=e1673]:
+            - generic [ref=e1674]:
+              - heading "Users" [level=1] [ref=e1677]
+              - button "Register User" [ref=e1679]:
+                - img
+                - text: Register User
+            - generic [ref=e1680]:
+              - generic [ref=e1682]:
+                - generic [ref=e1683]: Search all columns
+                - img [ref=e1684]
+                - textbox "Search all columns" [ref=e1687]:
+                  - /placeholder: Search all columns...
+              - table [ref=e1691]:
+                - rowgroup [ref=e1692]:
+                  - row "First name Sort ascending Filter First name Last Name Sort ascending Filter Last Name Role Sort ascending Filter Role Email Sort ascending Filter Email Telephone number Sort ascending Filter Telephone number Actions" [ref=e1693]:
+                    - columnheader "First name Sort ascending Filter First name" [ref=e1694]:
+                      - generic [ref=e1696]:
+                        - generic [ref=e1697]: First name
+                        - button "Sort ascending" [ref=e1698]:
+                          - img
+                      - generic [ref=e1700]:
+                        - generic [ref=e1701]: Filter First name
+                        - img [ref=e1702]
+                        - textbox "Filter First name" [ref=e1705]
+                    - columnheader "Last Name Sort ascending Filter Last Name" [ref=e1706]:
+                      - generic [ref=e1708]:
+                        - generic [ref=e1709]: Last Name
+                        - button "Sort ascending" [ref=e1710]:
+                          - img
+                      - generic [ref=e1712]:
+                        - generic [ref=e1713]: Filter Last Name
+                        - img [ref=e1714]
+                        - textbox "Filter Last Name" [ref=e1717]
+                    - columnheader "Role Sort ascending Filter Role" [ref=e1718]:
+                      - generic [ref=e1720]:
+                        - generic [ref=e1721]: Role
+                        - button "Sort ascending" [ref=e1722]:
+                          - img
+                      - generic [ref=e1724]:
+                        - generic [ref=e1725]: Filter Role
+                        - img [ref=e1726]
+                        - textbox "Filter Role" [ref=e1729]
+                    - columnheader "Email Sort ascending Filter Email" [ref=e1730]:
+                      - generic [ref=e1732]:
+                        - generic [ref=e1733]: Email
+                        - button "Sort ascending" [ref=e1734]:
+                          - img
+                      - generic [ref=e1736]:
+                        - generic [ref=e1737]: Filter Email
+                        - img [ref=e1738]
+                        - textbox "Filter Email" [ref=e1741]
+                    - columnheader "Telephone number Sort ascending Filter Telephone number" [ref=e1742]:
+                      - generic [ref=e1744]:
+                        - generic [ref=e1745]: Telephone number
+                        - button "Sort ascending" [ref=e1746]:
+                          - img
+                      - generic [ref=e1748]:
+                        - generic [ref=e1749]: Filter Telephone number
+                        - img [ref=e1750]
+                        - textbox "Filter Telephone number" [ref=e1753]
+                    - columnheader "Actions" [ref=e1754]:
+                      - generic [ref=e1757]: Actions
+                - rowgroup [ref=e1758]:
+                  - row "zz zzz Applicant vippojannello-3942@yopmail.com View Edit Delete" [ref=e1759]:
+                    - cell "zz" [ref=e1760]:
+                      - generic "zz" [ref=e1762]
+                    - cell "zzz" [ref=e1763]:
+                      - generic "zzz" [ref=e1765]
+                    - cell "Applicant" [ref=e1766]:
+                      - generic [ref=e1767]: Applicant
+                    - cell "vippojannello-3942@yopmail.com" [ref=e1768]:
+                      - generic "vippojannello-3942@yopmail.com" [ref=e1770]
+                    - cell [ref=e1771]
+                    - cell "View Edit Delete" [ref=e1772]:
+                      - generic [ref=e1774]:
+                        - button "View" [ref=e1775]:
+                          - img
+                        - button "Edit" [ref=e1776]:
+                          - img
+                        - button "Delete" [ref=e1777]:
+                          - img
+                  - row "Yvonne Young Applicant yvonne.young@yahoo.co.uk +21600000000 View Edit Delete" [ref=e1778]:
+                    - cell "Yvonne" [ref=e1779]:
+                      - generic "Yvonne" [ref=e1781]
+                    - cell "Young" [ref=e1782]:
+                      - generic "Young" [ref=e1784]
+                    - cell "Applicant" [ref=e1785]:
+                      - generic [ref=e1786]: Applicant
+                    - cell "yvonne.young@yahoo.co.uk" [ref=e1787]:
+                      - generic "yvonne.young@yahoo.co.uk" [ref=e1789]
+                    - cell "+21600000000" [ref=e1790]:
+                      - generic "+21600000000" [ref=e1792]
+                    - cell "View Edit Delete" [ref=e1793]:
+                      - generic [ref=e1795]:
+                        - button "View" [ref=e1796]:
+                          - img
+                        - button "Edit" [ref=e1797]:
+                          - img
+                        - button "Delete" [ref=e1798]:
+                          - img
+                  - row "Yassine Darmoul Scheme Admin yassine.darmoul@talan.com +21658645875 View Edit Delete" [ref=e1799]:
+                    - cell "Yassine" [ref=e1800]:
+                      - generic "Yassine" [ref=e1802]
+                    - cell "Darmoul" [ref=e1803]:
+                      - generic "Darmoul" [ref=e1805]
+                    - cell "Scheme Admin" [ref=e1806]:
+                      - generic [ref=e1807]: Scheme Admin
+                    - cell "yassine.darmoul@talan.com" [ref=e1808]:
+                      - generic "yassine.darmoul@talan.com" [ref=e1810]
+                    - cell "+21658645875" [ref=e1811]:
+                      - generic "+21658645875" [ref=e1813]
+                    - cell "View Edit Delete" [ref=e1814]:
+                      - generic [ref=e1816]:
+                        - button "View" [ref=e1817]:
+                          - img
+                        - button "Edit" [ref=e1818]:
+                          - img
+                        - button "Delete" [ref=e1819]:
+                          - img
+                  - row "Wendy Smith Applicant wendy.smith@gmail.com +21600000000 View Edit Delete" [ref=e1820]:
+                    - cell "Wendy" [ref=e1821]:
+                      - generic "Wendy" [ref=e1823]
+                    - cell "Smith" [ref=e1824]:
+                      - generic "Smith" [ref=e1826]
+                    - cell "Applicant" [ref=e1827]:
+                      - generic [ref=e1828]: Applicant
+                    - cell "wendy.smith@gmail.com" [ref=e1829]:
+                      - generic "wendy.smith@gmail.com" [ref=e1831]
+                    - cell "+21600000000" [ref=e1832]:
+                      - generic "+21600000000" [ref=e1834]
+                    - cell "View Edit Delete" [ref=e1835]:
+                      - generic [ref=e1837]:
+                        - button "View" [ref=e1838]:
+                          - img
+                        - button "Edit" [ref=e1839]:
+                          - img
+                        - button "Delete" [ref=e1840]:
+                          - img
+                  - row "wael arfaoui Platform Admin wael.arfaaoui@gmail.com +21658457845 View Edit Delete" [ref=e1841]:
+                    - cell "wael" [ref=e1842]:
+                      - generic "wael" [ref=e1844]
+                    - cell "arfaoui" [ref=e1845]:
+                      - generic "arfaoui" [ref=e1847]
+                    - cell "Platform Admin" [ref=e1848]:
+                      - generic [ref=e1849]: Platform Admin
+                    - cell "wael.arfaaoui@gmail.com" [ref=e1850]:
+                      - generic "wael.arfaaoui@gmail.com" [ref=e1852]
+                    - cell "+21658457845" [ref=e1853]:
+                      - generic "+21658457845" [ref=e1855]
+                    - cell "View Edit Delete" [ref=e1856]:
+                      - generic [ref=e1858]:
+                        - button "View" [ref=e1859]:
+                          - img
+                        - button "Edit" [ref=e1860]:
+                          - img
+                        - button "Delete" [ref=e1861]:
+                          - img
+                  - row "wael Arfaoui Platform Admin wael.arfaoui@talan.com View Edit Delete" [ref=e1862]:
+                    - cell "wael" [ref=e1863]:
+                      - generic "wael" [ref=e1865]
+                    - cell "Arfaoui" [ref=e1866]:
+                      - generic "Arfaoui" [ref=e1868]
+                    - cell "Platform Admin" [ref=e1869]:
+                      - generic [ref=e1870]: Platform Admin
+                    - cell "wael.arfaoui@talan.com" [ref=e1871]:
+                      - generic "wael.arfaoui@talan.com" [ref=e1873]
+                    - cell [ref=e1874]
+                    - cell "View Edit Delete" [ref=e1875]:
+                      - generic [ref=e1877]:
+                        - button "View" [ref=e1878]:
+                          - img
+                        - button "Edit" [ref=e1879]:
+                          - img
+                        - button "Delete" [ref=e1880]:
+                          - img
+                  - row "Viren Punjani Scheme Admin viren.punjani@talan.com View Edit Delete" [ref=e1881]:
+                    - cell "Viren" [ref=e1882]:
+                      - generic "Viren" [ref=e1884]
+                    - cell "Punjani" [ref=e1885]:
+                      - generic "Punjani" [ref=e1887]
+                    - cell "Scheme Admin" [ref=e1888]:
+                      - generic [ref=e1889]: Scheme Admin
+                    - cell "viren.punjani@talan.com" [ref=e1890]:
+                      - generic "viren.punjani@talan.com" [ref=e1892]
+                    - cell [ref=e1893]
+                    - cell "View Edit Delete" [ref=e1894]:
+                      - generic [ref=e1896]:
+                        - button "View" [ref=e1897]:
+                          - img
+                        - button "Edit" [ref=e1898]:
+                          - img
+                        - button "Delete" [ref=e1899]:
+                          - img
+                  - row "Viren Punjani Assessor viren.punjani+Assessor@talan.com View Edit Delete" [ref=e1900]:
+                    - cell "Viren" [ref=e1901]:
+                      - generic "Viren" [ref=e1903]
+                    - cell "Punjani" [ref=e1904]:
+                      - generic "Punjani" [ref=e1906]
+                    - cell "Assessor" [ref=e1907]:
+                      - generic [ref=e1908]: Assessor
+                    - cell "viren.punjani+Assessor@talan.com" [ref=e1909]:
+                      - generic "viren.punjani+Assessor@talan.com" [ref=e1911]
+                    - cell [ref=e1912]
+                    - cell "View Edit Delete" [ref=e1913]:
+                      - generic [ref=e1915]:
+                        - button "View" [ref=e1916]:
+                          - img
+                        - button "Edit" [ref=e1917]:
+                          - img
+                        - button "Delete" [ref=e1918]:
+                          - img
+                  - row "Viren Punjani Delivery Partner viren.punjani+DeliveryPartner@talan.com View Edit Delete" [ref=e1919]:
+                    - cell "Viren" [ref=e1920]:
+                      - generic "Viren" [ref=e1922]
+                    - cell "Punjani" [ref=e1923]:
+                      - generic "Punjani" [ref=e1925]
+                    - cell "Delivery Partner" [ref=e1926]:
+                      - generic [ref=e1927]: Delivery Partner
+                    - cell "viren.punjani+DeliveryPartner@talan.com" [ref=e1928]:
+                      - generic "viren.punjani+DeliveryPartner@talan.com" [ref=e1930]
+                    - cell [ref=e1931]
+                    - cell "View Edit Delete" [ref=e1932]:
+                      - generic [ref=e1934]:
+                        - button "View" [ref=e1935]:
+                          - img
+                        - button "Edit" [ref=e1936]:
+                          - img
+                        - button "Delete" [ref=e1937]:
+                          - img
+                  - row "Viren Punjani Applicant viren.punjani+Applicant@talan.com View Edit Delete" [ref=e1938]:
+                    - cell "Viren" [ref=e1939]:
+                      - generic "Viren" [ref=e1941]
+                    - cell "Punjani" [ref=e1942]:
+                      - generic "Punjani" [ref=e1944]
+                    - cell "Applicant" [ref=e1945]:
+                      - generic [ref=e1946]: Applicant
+                    - cell "viren.punjani+Applicant@talan.com" [ref=e1947]:
+                      - generic "viren.punjani+Applicant@talan.com" [ref=e1949]
+                    - cell [ref=e1950]
+                    - cell "View Edit Delete" [ref=e1951]:
+                      - generic [ref=e1953]:
+                        - button "View" [ref=e1954]:
+                          - img
+                        - button "Edit" [ref=e1955]:
+                          - img
+                        - button "Delete" [ref=e1956]:
+                          - img
+              - generic [ref=e1957]:
+                - generic [ref=e1958]:
+                  - text: Showing
+                  - strong [ref=e1959]: 1-10
+                  - text: of
+                  - strong [ref=e1960]: "179"
+                  - text: results
+                - generic [ref=e1961]:
+                  - button "Go to first page" [disabled]:
+                    - img
+                  - button "Go to previous page" [disabled]:
+                    - img
+                  - generic [ref=e1962]: Page 1 of 18
+                  - button "Go to next page" [ref=e1963]:
+                    - img
+                  - button "Go to last page" [ref=e1964]:
+                    - img
+  - region "Notifications (F8)":
+    - list

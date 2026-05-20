@@ -1,0 +1,55 @@
+{
+  "id": "persona_1779036849523_1_190f7132",
+  "nom": "Alex",
+  "objectif": "Use this website",
+  "description": "Alex is a QA engineer practicing API validation and cart flow testing. They prioritize clear validation cues over exploratory behavior, treating each step as a test checkpoint.",
+  "persona_title": "Test Case Executor",
+  "persona_type": "Validation-First Navigator",
+  "general_description": "Alex moves methodically through the site, verifying each interaction against known test cases before proceeding. They treat site inconsistencies as potential test failures and avoid actions without explicit confirmation.",
+  "behavioral_profile": {
+    "summary": "Verifies each action against a known test case before proceeding.",
+    "navigation_pattern": "Uses direct links (Test Cases, API List) over discovery-based browsing.",
+    "decision_style": "Requires explicit confirmation or status cues before committing to actions.",
+    "exploration_depth": "Inspects only what’s directly relevant to the current test case.",
+    "friction_tolerance": "Abandons a test if a page element is missing or inconsistent.",
+    "attention_style": "Focuses on labels, buttons, and status indicators; ignores visual design cues.",
+    "exit_behavior": "Leaves if a test case fails to load or if the cart doesn’t reflect expected state.",
+    "risk_appetite": "Low — avoids ambiguous states or unconfirmed functionality.",
+    "patience_pattern": "Pauses briefly if a page loads slowly or an API call hangs, then retries.",
+    "quitting_rule": "Abandons if cart or API response doesn’t match expected test output.",
+    "detail_focus": "Validates API endpoints and cart contents before proceeding to next step.",
+    "confidence_threshold": "Only proceeds if test case or API response shows clear success indicators."
+  },
+  "device": "desktop",
+  "actions_site": [
+    "Clicks 'Test Cases' in top navigation.",
+    "Selects the relevant workflow cues from list.",
+    "Adds a product to cart via product detail page.",
+    "Views cart and checks item count.",
+    "Logs in to verify API access."
+  ],
+  "patterns_comportement": [
+    "Uses test case labels as decision anchors.",
+    "Pauses to verify API status before executing next step."
+  ],
+  "exploration_fonctionnalites": [
+    "Product search with category/brand filters",
+    "Cart view with item count",
+    "API list for test case execution"
+  ],
+  "comportements_specifiques": [
+    "Uses the relevant workflow cues or the relevant workflow cues indicators after API calls.",
+    "Skips image-loading tests unless explicitly required by test case."
+  ],
+  "motivation_principale": "To validate my automation scripts against real site behavior without surprises.",
+  "douleurs": [
+    "Product images don’t load — can’t verify test case",
+    "Cart doesn’t show quantity — test fails silently",
+    "API returns empty — can’t proceed with validation"
+  ],
+  "actions_site_source": "generated",
+  "generation_source": "llm",
+  "website_domain": "automationexercise.com",
+  "website_url": "https://automationexercise.com",
+  "index": 1
+}

@@ -1,0 +1,160 @@
+- generic [ref=e2]:
+  - generic [ref=e12]:
+    - generic [ref=e14]:
+      - generic [ref=e15]:
+        - generic [ref=e16]: We use cookies
+        - img [ref=e17]
+      - generic [ref=e19]:
+        - generic [ref=e20]: This site uses essential cookies only. See our Cookie Policy for more information.
+        - link "Learn more" [ref=e21] [cursor=pointer]:
+          - /url: https://scheme-management.s3.eu-west-2.amazonaws.com/QA/Scheme+Manager+Platform+_Cookie+Notice+_V3-010925.pdf
+      - button "Close" [ref=e23]
+    - generic [ref=e24]:
+      - complementary [ref=e25]:
+        - generic [ref=e26]:
+          - generic [ref=e27]:
+            - link "Scheme Manager" [ref=e29] [cursor=pointer]:
+              - /url: /forms
+              - generic [ref=e31]: Scheme Manager
+            - button "Collapse sidebar" [ref=e32]:
+              - img
+              - generic [ref=e33]: Collapse sidebar
+          - navigation [ref=e35]:
+            - link "Projects" [ref=e36] [cursor=pointer]:
+              - /url: /projects
+              - img [ref=e37]
+              - generic [ref=e40]: Projects
+            - link "M&R Reports" [ref=e41] [cursor=pointer]:
+              - /url: /mr-reports
+              - img [ref=e42]
+              - generic [ref=e45]: M&R Reports
+            - link "Funding Rounds" [ref=e46] [cursor=pointer]:
+              - /url: /funding-rounds
+              - img [ref=e47]
+              - generic [ref=e50]: Funding Rounds
+            - link "Form Builder" [ref=e51] [cursor=pointer]:
+              - /url: /forms
+              - img [ref=e52]
+              - generic [ref=e55]: Form Builder
+            - link "Users" [ref=e56] [cursor=pointer]:
+              - /url: /users
+              - img [ref=e57]
+              - generic [ref=e60]: Users
+      - main [ref=e61]:
+        - generic [ref=e62]:
+          - img "DESNZ Logo" [ref=e66]
+          - generic [ref=e67]:
+            - button "b" [ref=e68]:
+              - generic [ref=e70]: b
+            - button "Toggle theme" [ref=e71]:
+              - img
+              - generic [ref=e72]: Toggle theme
+        - generic [ref=e73]:
+          - generic [ref=e75]:
+            - link "Home" [ref=e76] [cursor=pointer]:
+              - /url: /
+              - img [ref=e77]
+              - generic [ref=e80]: Home
+            - img [ref=e82]
+            - generic [ref=e84]:
+              - img [ref=e86]
+              - text: Form Builder
+          - generic [ref=e684]:
+            - generic [ref=e685]:
+              - heading "Forms" [level=1] [ref=e688]
+              - button "Create Form" [ref=e690]:
+                - img
+                - text: Create Form
+            - generic [ref=e691]:
+              - generic [ref=e693]:
+                - generic [ref=e694]: Search all columns
+                - img [ref=e695]
+                - textbox "Search all columns" [active] [ref=e698]:
+                  - /placeholder: Search all columns...
+                  - text: Form1
+                - button "Clear search" [ref=e996]:
+                  - generic [ref=e997]: ×
+              - table [ref=e702]:
+                - rowgroup [ref=e703]:
+                  - row "Name Sort ascending Filter Name Description Sort ascending Filter Description Status Sort ascending Filter Status Form Type Sort ascending Filter Form Type Project Type Sort ascending Filter Project Type Actions" [ref=e704]:
+                    - columnheader "Name Sort ascending Filter Name" [ref=e705]:
+                      - generic [ref=e707]:
+                        - generic [ref=e708]: Name
+                        - button "Sort ascending" [ref=e709]:
+                          - img
+                      - generic [ref=e711]:
+                        - generic [ref=e712]: Filter Name
+                        - img [ref=e713]
+                        - textbox "Filter Name" [ref=e716]
+                    - columnheader "Description Sort ascending Filter Description" [ref=e717]:
+                      - generic [ref=e719]:
+                        - generic [ref=e720]: Description
+                        - button "Sort ascending" [ref=e721]:
+                          - img
+                      - generic [ref=e723]:
+                        - generic [ref=e724]: Filter Description
+                        - img [ref=e725]
+                        - textbox "Filter Description" [ref=e728]
+                    - columnheader "Status Sort ascending Filter Status" [ref=e729]:
+                      - generic [ref=e731]:
+                        - generic [ref=e732]: Status
+                        - button "Sort ascending" [ref=e733]:
+                          - img
+                      - generic [ref=e735]:
+                        - generic [ref=e736]: Filter Status
+                        - img [ref=e737]
+                        - textbox "Filter Status" [ref=e740]
+                    - columnheader "Form Type Sort ascending Filter Form Type" [ref=e741]:
+                      - generic [ref=e743]:
+                        - generic [ref=e744]: Form Type
+                        - button "Sort ascending" [ref=e745]:
+                          - img
+                      - generic [ref=e747]:
+                        - generic [ref=e748]: Filter Form Type
+                        - img [ref=e749]
+                        - textbox "Filter Form Type" [ref=e752]
+                    - columnheader "Project Type Sort ascending Filter Project Type" [ref=e753]:
+                      - generic [ref=e755]:
+                        - generic [ref=e756]: Project Type
+                        - button "Sort ascending" [ref=e757]:
+                          - img
+                      - generic [ref=e759]:
+                        - generic [ref=e760]: Filter Project Type
+                        - img [ref=e761]
+                        - textbox "Filter Project Type" [ref=e764]
+                    - columnheader "Actions" [ref=e765]:
+                      - generic [ref=e768]: Actions
+                - rowgroup [ref=e998]:
+                  - row "Application Form 1 description for Application Form1 Archived Application CAPITAL View" [ref=e999]:
+                    - cell "Application Form 1" [ref=e1000]:
+                      - generic "Application Form 1" [ref=e1002]
+                    - cell "description for Application Form1" [ref=e1003]:
+                      - generic "description for Application Form1" [ref=e1005]
+                    - cell "Archived" [ref=e1006]:
+                      - generic [ref=e1009]: Archived
+                    - cell "Application" [ref=e1010]:
+                      - generic [ref=e1011]: Application
+                    - cell "CAPITAL" [ref=e1012]:
+                      - generic [ref=e1015]: CAPITAL
+                    - cell "View" [ref=e1016]:
+                      - button "View" [ref=e1019]:
+                        - img
+              - generic [ref=e988]:
+                - generic [ref=e989]:
+                  - text: Showing
+                  - strong [ref=e990]: 1-1
+                  - text: of
+                  - strong [ref=e991]: "1"
+                  - text: results
+                - generic [ref=e992]:
+                  - button "Go to first page" [disabled]:
+                    - img
+                  - button "Go to previous page" [disabled]:
+                    - img
+                  - generic [ref=e993]: Page 1 of 1
+                  - button "Go to next page" [disabled]:
+                    - img
+                  - button "Go to last page" [disabled]:
+                    - img
+  - region "Notifications (F8)":
+    - list

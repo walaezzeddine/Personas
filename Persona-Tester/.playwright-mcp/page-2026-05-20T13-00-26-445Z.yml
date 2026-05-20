@@ -1,0 +1,263 @@
+- generic:
+  - generic:
+    - generic:
+      - generic:
+        - generic:
+          - generic:
+            - generic: We use cookies
+            - img
+          - generic:
+            - generic: This site uses essential cookies only. See our Cookie Policy for more information.
+            - link:
+              - /url: https://scheme-management.s3.eu-west-2.amazonaws.com/QA/Scheme+Manager+Platform+_Cookie+Notice+_V3-010925.pdf
+              - text: Learn more
+          - generic:
+            - button: Close
+      - generic:
+        - complementary:
+          - generic:
+            - generic:
+              - generic:
+                - link:
+                  - /url: /forms
+                  - generic:
+                    - generic: Scheme Manager
+              - button:
+                - img
+                - generic: Collapse sidebar
+            - generic:
+              - navigation:
+                - link:
+                  - /url: /projects
+                  - img
+                  - generic: Projects
+                - link:
+                  - /url: /mr-reports
+                  - img
+                  - generic: M&R Reports
+                - link:
+                  - /url: /funding-rounds
+                  - img
+                  - generic: Funding Rounds
+                - link:
+                  - /url: /forms
+                  - img
+                  - generic: Form Builder
+                - link:
+                  - /url: /users
+                  - img
+                  - generic: Users
+        - main:
+          - generic:
+            - generic:
+              - generic:
+                - generic:
+                  - img
+            - generic:
+              - button:
+                - generic:
+                  - generic: b
+              - button:
+                - img
+                - generic: Toggle theme
+          - generic:
+            - generic:
+              - generic:
+                - link:
+                  - /url: /
+                  - img
+                  - generic: Home
+                - generic:
+                  - img
+                - generic:
+                  - generic:
+                    - img
+                  - text: Form Builder
+                - generic:
+                  - img
+                - generic: New Form
+            - generic:
+              - generic:
+                - generic:
+                  - generic:
+                    - button:
+                      - img
+                      - generic: Back to forms
+                    - generic:
+                      - heading [level=1]: Create New Form
+                      - generic:
+                        - generic: DRAFT
+                  - generic:
+                    - button:
+                      - img
+                      - text: Publish Form
+                    - button [disabled]:
+                      - img
+                      - text: Save Form
+                - generic:
+                  - generic:
+                    - generic:
+                      - text: Form Name
+                      - generic: "*"
+                    - textbox:
+                      - /placeholder: Enter form name
+                      - text: New Form
+                  - generic:
+                    - generic: Description
+                    - textbox:
+                      - /placeholder: Enter form description
+                      - text: A simple form for collecting user details.
+                  - generic:
+                    - generic:
+                      - text: Form Type
+                      - generic: "*"
+                    - combobox [expanded]:
+                      - generic: Application
+                      - img
+                  - generic:
+                    - generic:
+                      - text: Application Type
+                      - generic: "*"
+                    - combobox:
+                      - generic: Select Application type
+                      - img
+                - generic:
+                  - tablist:
+                    - tab [selected]: Form Editor
+                    - tab: Preview
+                    - tab: JSON
+                  - tabpanel:
+                    - generic:
+                      - generic:
+                        - generic:
+                          - heading [level=2]: Form Components
+                        - generic:
+                          - generic:
+                            - generic:
+                              - paragraph: Drag components here or use the panel on the right to add components.
+                      - generic:
+                        - generic:
+                          - heading [level=2]: Component Options
+                        - generic:
+                          - generic:
+                            - tablist:
+                              - tab [selected]: Add
+                              - tab [disabled]: Edit
+                            - generic:
+                              - tabpanel:
+                                - generic:
+                                  - heading [level=3]: Available Components
+                                  - generic:
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Form Step
+                                          - paragraph: Add a new step for multi-step forms
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Form Section
+                                          - paragraph: Collapsible section to group related fields
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Text Input
+                                          - paragraph: Single line text input field
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Paragraph Input
+                                          - paragraph: Multi-line text input with character counter
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Number Input
+                                          - paragraph: Numeric input field with optional constraints
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Date Picker
+                                          - paragraph: Date selection field
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Date & Time
+                                          - paragraph: Date and time selection field
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Dropdown
+                                          - paragraph: Dropdown selection with configurable options
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Checkbox
+                                          - paragraph: Single or multiple checkbox options
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Radio Buttons
+                                          - paragraph: Mutually exclusive radio button options
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Data Grid
+                                          - paragraph: Excel-like grid for tabular data entry
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Advanced Data Grid
+                                          - paragraph: Excel-like grid for tabular data entry with advanced options
+                                        - img
+                                    - button:
+                                      - generic:
+                                        - generic:
+                                          - img
+                                        - generic:
+                                          - heading [level=4]: Information Text
+                                          - paragraph: Display informative text to guide users
+                                        - img
+              - status
+    - list
+  - listbox [ref=e661]:
+    - option "Application" [active] [selected] [ref=e662]:
+      - generic [ref=e664]:
+        - img
+      - generic [ref=e665]: Application
+    - option "M&R" [ref=e666]:
+      - generic [ref=e668]: M&R

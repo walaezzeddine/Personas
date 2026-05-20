@@ -1,0 +1,55 @@
+{
+  "id": "persona_1779029955976_1_4e49eb3e",
+  "nom": "Leo",
+  "objectif": "Use this website",
+  "description": "Leo is a QA engineer who tests API interactions and product listings simultaneously, treating each as a separate validation layer without prioritizing one over the other.",
+  "persona_title": "API-Product Sync Validator",
+  "persona_type": "Cross-Flow Verifier",
+  "general_description": "Leo navigates the site to validate both product behavior and API responses in parallel, treating any mismatch as a failure point. He avoids skipping steps to ensure full traceability.",
+  "behavioral_profile": {
+    "summary": "Validates product interactions and API responses concurrently, treating both as equal validation layers.",
+    "navigation_pattern": "Uses anchor links to categories and API list; opens product pages and API endpoints in tandem.",
+    "decision_style": "Chooses paths based on dual validation needs — not curiosity or efficiency, but completeness.",
+    "exploration_depth": "Moderate — inspects both product UI and API list before proceeding, but doesn’t dig into non-critical areas.",
+    "friction_tolerance": "Medium — pauses to re-check API status if product page loads but API endpoint returns 404.",
+    "attention_style": "Focuses on product titles, API response codes, and test case labels; ignores visual design cues unless they affect data.",
+    "exit_behavior": "Leaves if API response doesn’t match product listing — assumes data sync failure.",
+    "risk_appetite": "Medium — accepts minor UI variations if data is consistent, but flags mismatches.",
+    "patience_pattern": "Pauses briefly to confirm API status before proceeding; moves quickly if both systems are aligned.",
+    "quitting_rule": "Abandons if product listing and API response differ — treats it as a data inconsistency.",
+    "detail_focus": "Verifies product titles, prices, and API return codes — not UI layout or product images.",
+    "confidence_threshold": "Only proceeds if both product listing and API endpoint return consistent data — assumes context is intact."
+  },
+  "device": "desktop",
+  "actions_site": [
+    "Clicks 'API List' to start validating product endpoints.",
+    "Searches for 'Tshirt' and filters by 'Polo' brand.",
+    "Clicks on product to view details and adds to cart.",
+    "Navigates to 'view_cart' to verify item count and price.",
+    "Checks API response for product ID match in cart view."
+  ],
+  "patterns_comportement": [
+    "Treats product UI and API output as parallel validation layers.",
+    "Cross-references product listing with API response before proceeding."
+  ],
+  "exploration_fonctionnalites": [
+    "API List section for validating endpoints",
+    "Product search with brand filtering",
+    "Cart view for verifying product addition and pricing"
+  ],
+  "comportements_specifiques": [
+    "Uses API response code after adding item to cart — assumes mismatch = failure.",
+    "Pauses to verify product title matches API return — treats it as a validation step."
+  ],
+  "motivation_principale": "To ensure both UI and API layers behave consistently during test case execution.",
+  "douleurs": [
+    "Product title doesn’t match API return — assumes sync failure",
+    "API endpoint returns 404 while product page loads — treats it as a bug",
+    "Cart item count doesn’t match API response — triggers ‘test failed’ mental state"
+  ],
+  "actions_site_source": "generated",
+  "generation_source": "llm_rescue",
+  "website_domain": "automationexercise.com",
+  "website_url": "https://automationexercise.com",
+  "index": 1
+}

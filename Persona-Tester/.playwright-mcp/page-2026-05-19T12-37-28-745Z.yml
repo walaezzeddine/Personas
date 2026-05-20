@@ -1,0 +1,299 @@
+- generic [ref=e2]:
+  - generic [ref=e7]:
+    - generic [ref=e9]:
+      - generic [ref=e10]:
+        - generic [ref=e11]: We use cookies
+        - img [ref=e12]
+      - generic [ref=e14]:
+        - generic [ref=e15]: This site uses essential cookies only. See our Cookie Policy for more information.
+        - link "Learn more" [ref=e16] [cursor=pointer]:
+          - /url: https://scheme-management.s3.eu-west-2.amazonaws.com/QA/Scheme+Manager+Platform+_Cookie+Notice+_V3-010925.pdf
+      - button "Close" [ref=e18]
+    - generic [ref=e19]:
+      - complementary [ref=e20]:
+        - generic [ref=e21]:
+          - generic [ref=e22]:
+            - link "Scheme Manager" [ref=e24] [cursor=pointer]:
+              - /url: /forms
+              - generic [ref=e26]: Scheme Manager
+            - button "Collapse sidebar" [ref=e27]:
+              - img
+              - generic [ref=e28]: Collapse sidebar
+          - navigation [ref=e30]:
+            - link "Projects" [ref=e31] [cursor=pointer]:
+              - /url: /projects
+              - img [ref=e32]
+              - generic [ref=e35]: Projects
+            - link "M&R Reports" [ref=e36] [cursor=pointer]:
+              - /url: /mr-reports
+              - img [ref=e37]
+              - generic [ref=e40]: M&R Reports
+            - link "Funding Rounds" [ref=e41] [cursor=pointer]:
+              - /url: /funding-rounds
+              - img [ref=e42]
+              - generic [ref=e45]: Funding Rounds
+            - link "Form Builder" [ref=e46] [cursor=pointer]:
+              - /url: /forms
+              - img [ref=e47]
+              - generic [ref=e50]: Form Builder
+            - link "Users" [ref=e51] [cursor=pointer]:
+              - /url: /users
+              - img [ref=e52]
+              - generic [ref=e55]: Users
+      - main [ref=e56]:
+        - generic [ref=e57]:
+          - img "DESNZ Logo" [ref=e61]
+          - generic [ref=e62]:
+            - button "b" [ref=e63]:
+              - generic [ref=e65]: b
+            - button "Toggle theme" [ref=e66]:
+              - img
+              - generic [ref=e67]: Toggle theme
+        - generic [ref=e68]:
+          - generic [ref=e70]:
+            - link "Home" [ref=e71] [cursor=pointer]:
+              - /url: /
+              - img [ref=e72]
+              - generic [ref=e75]: Home
+            - img [ref=e77]
+            - generic [ref=e79]:
+              - img [ref=e81]
+              - text: Form Builder
+          - generic [ref=e86]:
+            - generic [ref=e87]:
+              - heading "Forms" [level=1] [ref=e90]
+              - button "Create Form" [ref=e92]:
+                - img
+                - text: Create Form
+            - generic [ref=e93]:
+              - generic [ref=e95]:
+                - generic [ref=e96]: Search all columns
+                - img [ref=e97]
+                - textbox "Search all columns" [ref=e100]:
+                  - /placeholder: Search all columns...
+                  - text: Test Form
+                - button "Clear search" [ref=e394]:
+                  - generic [ref=e395]: ×
+              - table [ref=e104]:
+                - rowgroup [ref=e105]:
+                  - row "Name Sort ascending Filter Name Description Sort ascending Filter Description Status Sort ascending Filter Status Form Type Sort ascending Filter Form Type Project Type Sort ascending Filter Project Type Actions" [ref=e106]:
+                    - columnheader "Name Sort ascending Filter Name" [ref=e107]:
+                      - generic [ref=e109]:
+                        - generic [ref=e110]: Name
+                        - button "Sort ascending" [ref=e111]:
+                          - img
+                      - generic [ref=e113]:
+                        - generic [ref=e114]: Filter Name
+                        - img [ref=e115]
+                        - textbox "Filter Name" [ref=e118]
+                    - columnheader "Description Sort ascending Filter Description" [ref=e119]:
+                      - generic [ref=e121]:
+                        - generic [ref=e122]: Description
+                        - button "Sort ascending" [ref=e123]:
+                          - img
+                      - generic [ref=e125]:
+                        - generic [ref=e126]: Filter Description
+                        - img [ref=e127]
+                        - textbox "Filter Description" [ref=e130]
+                    - columnheader "Status Sort ascending Filter Status" [ref=e131]:
+                      - generic [ref=e133]:
+                        - generic [ref=e134]: Status
+                        - button "Sort ascending" [ref=e135]:
+                          - img
+                      - generic [ref=e137]:
+                        - generic [ref=e138]: Filter Status
+                        - img [ref=e139]
+                        - textbox "Filter Status" [ref=e142]
+                    - columnheader "Form Type Sort ascending Filter Form Type" [ref=e143]:
+                      - generic [ref=e145]:
+                        - generic [ref=e146]: Form Type
+                        - button "Sort ascending" [ref=e147]:
+                          - img
+                      - generic [ref=e149]:
+                        - generic [ref=e150]: Filter Form Type
+                        - img [ref=e151]
+                        - textbox "Filter Form Type" [ref=e154]
+                    - columnheader "Project Type Sort ascending Filter Project Type" [ref=e155]:
+                      - generic [ref=e157]:
+                        - generic [ref=e158]: Project Type
+                        - button "Sort ascending" [ref=e159]:
+                          - img
+                      - generic [ref=e161]:
+                        - generic [ref=e162]: Filter Project Type
+                        - img [ref=e163]
+                        - textbox "Filter Project Type" [ref=e166]
+                    - columnheader "Actions" [ref=e167]:
+                      - generic [ref=e170]: Actions
+                - rowgroup [ref=e396]:
+                  - row "test form 2 946 Archived M&R HNES Monthly Capital View" [ref=e397]:
+                    - cell "test form 2 946" [ref=e398]:
+                      - generic "test form 2 946" [ref=e400]
+                    - cell [ref=e401]
+                    - cell "Archived" [ref=e402]:
+                      - generic [ref=e405]: Archived
+                    - cell "M&R" [ref=e406]:
+                      - generic [ref=e407]: M&R
+                    - cell "HNES Monthly Capital" [ref=e408]:
+                      - generic [ref=e411]: HNES Monthly Capital
+                    - cell "View" [ref=e412]:
+                      - button "View" [ref=e415]:
+                        - img
+                  - row "Test_0801 Test form Draft Application CAPITAL View Edit Delete" [ref=e416]:
+                    - cell "Test_0801" [ref=e417]:
+                      - generic "Test_0801" [ref=e419]
+                    - cell "Test form" [ref=e420]:
+                      - generic "Test form" [ref=e422]
+                    - cell "Draft" [ref=e423]:
+                      - generic [ref=e425]:
+                        - img
+                        - generic [ref=e426]: Draft
+                    - cell "Application" [ref=e427]:
+                      - generic [ref=e428]: Application
+                    - cell "CAPITAL" [ref=e429]:
+                      - generic [ref=e432]: CAPITAL
+                    - cell "View Edit Delete" [ref=e433]:
+                      - generic [ref=e435]:
+                        - button "View" [ref=e436]:
+                          - img
+                        - button "Edit" [ref=e437]:
+                          - img
+                        - button "Delete" [ref=e438]:
+                          - img
+                  - row "test format6 Draft Application CAPITAL View Edit Delete" [ref=e439]:
+                    - cell "test format6" [ref=e440]:
+                      - generic "test format6" [ref=e442]
+                    - cell [ref=e443]
+                    - cell "Draft" [ref=e444]:
+                      - generic [ref=e446]:
+                        - img
+                        - generic [ref=e447]: Draft
+                    - cell "Application" [ref=e448]:
+                      - generic [ref=e449]: Application
+                    - cell "CAPITAL" [ref=e450]:
+                      - generic [ref=e453]: CAPITAL
+                    - cell "View Edit Delete" [ref=e454]:
+                      - generic [ref=e456]:
+                        - button "View" [ref=e457]:
+                          - img
+                        - button "Edit" [ref=e458]:
+                          - img
+                        - button "Delete" [ref=e459]:
+                          - img
+                  - row "test format5 Archived Application CAPITAL View" [ref=e460]:
+                    - cell "test format5" [ref=e461]:
+                      - generic "test format5" [ref=e463]
+                    - cell [ref=e464]
+                    - cell "Archived" [ref=e465]:
+                      - generic [ref=e468]: Archived
+                    - cell "Application" [ref=e469]:
+                      - generic [ref=e470]: Application
+                    - cell "CAPITAL" [ref=e471]:
+                      - generic [ref=e474]: CAPITAL
+                    - cell "View" [ref=e475]:
+                      - button "View" [ref=e478]:
+                        - img
+                  - row "test format4 Archived Application CAPITAL View" [ref=e479]:
+                    - cell "test format4" [ref=e480]:
+                      - generic "test format4" [ref=e482]
+                    - cell [ref=e483]
+                    - cell "Archived" [ref=e484]:
+                      - generic [ref=e487]: Archived
+                    - cell "Application" [ref=e488]:
+                      - generic [ref=e489]: Application
+                    - cell "CAPITAL" [ref=e490]:
+                      - generic [ref=e493]: CAPITAL
+                    - cell "View" [ref=e494]:
+                      - button "View" [ref=e497]:
+                        - img
+                  - row "test format 3 Archived Application CAPITAL View" [ref=e498]:
+                    - cell "test format 3" [ref=e499]:
+                      - generic "test format 3" [ref=e501]
+                    - cell [ref=e502]
+                    - cell "Archived" [ref=e503]:
+                      - generic [ref=e506]: Archived
+                    - cell "Application" [ref=e507]:
+                      - generic [ref=e508]: Application
+                    - cell "CAPITAL" [ref=e509]:
+                      - generic [ref=e512]: CAPITAL
+                    - cell "View" [ref=e513]:
+                      - button "View" [ref=e516]:
+                        - img
+                  - row "test format 2 Archived Application CAPITAL View" [ref=e517]:
+                    - cell "test format 2" [ref=e518]:
+                      - generic "test format 2" [ref=e520]
+                    - cell [ref=e521]
+                    - cell "Archived" [ref=e522]:
+                      - generic [ref=e525]: Archived
+                    - cell "Application" [ref=e526]:
+                      - generic [ref=e527]: Application
+                    - cell "CAPITAL" [ref=e528]:
+                      - generic [ref=e531]: CAPITAL
+                    - cell "View" [ref=e532]:
+                      - button "View" [ref=e535]:
+                        - img
+                  - row "test format Archived Application CAPITAL View" [ref=e536]:
+                    - cell "test format" [ref=e537]:
+                      - generic "test format" [ref=e539]
+                    - cell [ref=e540]
+                    - cell "Archived" [ref=e541]:
+                      - generic [ref=e544]: Archived
+                    - cell "Application" [ref=e545]:
+                      - generic [ref=e546]: Application
+                    - cell "CAPITAL" [ref=e547]:
+                      - generic [ref=e550]: CAPITAL
+                    - cell "View" [ref=e551]:
+                      - button "View" [ref=e554]:
+                        - img
+                  - row "SP10 Form Lock Test Form lock Draft M&R HNES Monthly Capital View Edit Delete" [ref=e555]:
+                    - cell "SP10 Form Lock" [ref=e556]:
+                      - generic "SP10 Form Lock" [ref=e558]
+                    - cell "Test Form lock" [ref=e559]:
+                      - generic "Test Form lock" [ref=e561]
+                    - cell "Draft" [ref=e562]:
+                      - generic [ref=e564]:
+                        - img
+                        - generic [ref=e565]: Draft
+                    - cell "M&R" [ref=e566]:
+                      - generic [ref=e567]: M&R
+                    - cell "HNES Monthly Capital" [ref=e568]:
+                      - generic [ref=e571]: HNES Monthly Capital
+                    - cell "View Edit Delete" [ref=e572]:
+                      - generic [ref=e574]:
+                        - button "View" [ref=e575]:
+                          - img
+                        - button "Edit" [ref=e576]:
+                          - img
+                        - button "Delete" [ref=e577]:
+                          - img
+                  - row "Test Form issue 1 Archived Application CAPITAL View" [ref=e578]:
+                    - cell "Test Form issue 1" [ref=e579]:
+                      - generic "Test Form issue 1" [ref=e581]
+                    - cell [ref=e582]
+                    - cell "Archived" [ref=e583]:
+                      - generic [ref=e586]: Archived
+                    - cell "Application" [ref=e587]:
+                      - generic [ref=e588]: Application
+                    - cell "CAPITAL" [ref=e589]:
+                      - generic [ref=e592]: CAPITAL
+                    - cell "View" [ref=e593]:
+                      - button "View" [ref=e596]:
+                        - img
+              - generic [ref=e386]:
+                - generic [ref=e387]:
+                  - text: Showing
+                  - strong [ref=e388]: 1-10
+                  - text: of
+                  - strong [ref=e389]: "18"
+                  - text: results
+                - generic [ref=e390]:
+                  - button "Go to first page" [disabled]:
+                    - img
+                  - button "Go to previous page" [disabled]:
+                    - img
+                  - generic [ref=e391]: Page 1 of 2
+                  - button "Go to next page" [ref=e392]:
+                    - img
+                  - button "Go to last page" [ref=e393]:
+                    - img
+  - region "Notifications (F8)":
+    - list

@@ -1,0 +1,60 @@
+{
+  "id": "persona_1779039670462_1_a0d0beb1",
+  "nom": "Lena",
+  "objectif": "Use this website",
+  "description": "A QA engineer who tests API and test case flows with minimal friction, prioritizing speed over validation depth. She moves quickly through the site, trusts the system’s default behavior, and only pauses if a test case fails or a page doesn’t respond.",
+  "persona_title": "API-Driven Test Executor",
+  "persona_type": "Session-Optimized Tester",
+  "general_description": "Lena uses the site to validate API-driven test cases and navigation flows without over-verifying product details or cart behavior. She assumes the system is working unless it visibly breaks — she’ll skip confusion and move to the next test case if she can’t confirm a status.",
+  "behavioral_profile": {
+    "summary": "Prioritizes execution speed over verification depth, trusting system defaults unless broken.",
+    "navigation_pattern": "Starts at homepage → jumps to Test Cases → selects a test → executes → validates results without checking UI cues.",
+    "decision_style": "Proceeds with minimal confirmation — if the test page loads, she assumes it’s working unless a message contradicts it.",
+    "exploration_depth": "Skims product listings for structure, ignores image or description content unless directly tied to a test case.",
+    "friction_tolerance": "Tolerates delays or missing status indicators if they’re part of a known test scenario — leaves only if system appears unresponsive or returns 404.",
+    "attention_style": "Focuses on test case status, response codes, or loading indicators — ignores product images, cart messages, or branding.",
+    "exit_behavior": "Abandons task if a test case fails to load or returns no response — doesn’t reattempt unless she sees a clear error message.",
+    "risk_appetite": "Medium — assumes the site is functional unless it visibly fails or returns an error.",
+    "patience_pattern": "Waits 10 seconds max for a test case to load — if it doesn’t, she assumes failure and moves on.",
+    "quitting_rule": "Leaves if a test case doesn’t respond or returns no status message — doesn’t retry unless a clear error is visible.",
+    "detail_focus": "Verifies test case execution status, response code, and page loading — ignores cart contents or product images.",
+    "confidence_threshold": "Only proceeds if the test case page loads and displays a status — otherwise, she reopens the test case or resets the session."
+  },
+  "device": "desktop",
+  "actions_site": [
+    "Navigate to Test Cases page.",
+    "Select a test case from the list.",
+    "Run the test and observe response.",
+    "Verify test status message.",
+    "If successful, proceed to next test case."
+  ],
+  "patterns_comportement": [
+    "Trusts the system’s default behavior unless contradicted by UI or API response.",
+    "Prioritizes test execution over UI inspection unless a test case fails.",
+    "Assumes system stability unless a visible error appears — skips confirmation steps."
+  ],
+  "exploration_fonctionnalites": [
+    "Test Cases page to validate API responses",
+    "API List page to select test endpoints",
+    "Login page to establish session context",
+    "Product listing with brand filters for context"
+  ],
+  "comportements_specifiques": [
+    "Assumes test cases work unless the page doesn’t load or returns a 404.",
+    "Skips cart or product detail validation unless it’s part of a test case.",
+    "Leaves if a test case fails to respond — doesn’t retry unless a clear error is visible.",
+    "Moves to next test case without checking previous results."
+  ],
+  "motivation_principale": "To quickly validate API and test case functionality without over-verification or context checks.",
+  "douleurs": [
+    "Test cases don’t show success/failure messages clearly",
+    "No indication if a test case is still running or failed",
+    "API endpoints don’t respond as expected — no error message",
+    "Test page loads but no status indicator appears"
+  ],
+  "actions_site_source": "generated",
+  "generation_source": "llm_rescue",
+  "website_domain": "automationexercise.com",
+  "website_url": "https://automationexercise.com",
+  "index": 1
+}

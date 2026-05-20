@@ -1,0 +1,175 @@
+- generic [ref=e2]:
+  - generic [ref=e12]:
+    - generic [ref=e14]:
+      - generic [ref=e15]:
+        - generic [ref=e16]: We use cookies
+        - img [ref=e17]
+      - generic [ref=e19]:
+        - generic [ref=e20]: This site uses essential cookies only. See our Cookie Policy for more information.
+        - link "Learn more" [ref=e21] [cursor=pointer]:
+          - /url: https://scheme-management.s3.eu-west-2.amazonaws.com/QA/Scheme+Manager+Platform+_Cookie+Notice+_V3-010925.pdf
+      - button "Close" [ref=e23]
+    - generic [ref=e24]:
+      - complementary [ref=e25]:
+        - generic [ref=e26]:
+          - generic [ref=e27]:
+            - link "Scheme Manager" [ref=e29] [cursor=pointer]:
+              - /url: /forms
+              - generic [ref=e31]: Scheme Manager
+            - button "Collapse sidebar" [ref=e32]:
+              - img
+              - generic [ref=e33]: Collapse sidebar
+          - navigation [ref=e35]:
+            - link "Projects" [ref=e36] [cursor=pointer]:
+              - /url: /projects
+              - img [ref=e37]
+              - generic [ref=e40]: Projects
+            - link "M&R Reports" [ref=e41] [cursor=pointer]:
+              - /url: /mr-reports
+              - img [ref=e42]
+              - generic [ref=e45]: M&R Reports
+            - link "Funding Rounds" [ref=e46] [cursor=pointer]:
+              - /url: /funding-rounds
+              - img [ref=e47]
+              - generic [ref=e50]: Funding Rounds
+            - link "Form Builder" [ref=e51] [cursor=pointer]:
+              - /url: /forms
+              - img [ref=e52]
+              - generic [ref=e55]: Form Builder
+            - link "Users" [ref=e56] [cursor=pointer]:
+              - /url: /users
+              - img [ref=e57]
+              - generic [ref=e60]: Users
+      - main [ref=e61]:
+        - generic [ref=e62]:
+          - img "DESNZ Logo" [ref=e66]
+          - generic [ref=e67]:
+            - button "b" [ref=e68]:
+              - generic [ref=e70]: b
+            - button "Toggle theme" [ref=e71]:
+              - img
+              - generic [ref=e72]: Toggle theme
+        - generic [ref=e73]:
+          - generic [ref=e75]:
+            - link "Home" [ref=e76] [cursor=pointer]:
+              - /url: /
+              - img [ref=e77]
+              - generic [ref=e80]: Home
+            - img [ref=e82]
+            - generic [ref=e484]: Projects
+          - generic [ref=e486]:
+            - generic [ref=e487]:
+              - heading "Projects" [level=1] [ref=e490]
+              - button "Create Project" [ref=e492]:
+                - img
+                - text: Create Project
+            - generic [ref=e493]:
+              - generic [ref=e495]:
+                - generic [ref=e496]: Search all columns
+                - img [ref=e497]
+                - textbox "Search all columns" [ref=e500]:
+                  - /placeholder: Search all columns...
+              - table [ref=e504]:
+                - rowgroup [ref=e505]:
+                  - row "Select all rows Project Ref Sort ascending Pin column Filter Project Ref PRJ-12345 Clear filter Project Name Sort ascending Filter Project Name Funding Round Sort ascending Filter Funding Round Status Sort ascending Filter Status Internal Status Sort ascending Filter Internal Status Application Type Sort ascending Filter Application Type Organisation Type Sort ascending Filter Organisation Type Applicant Organisation Sort ascending Filter Applicant Organisation Actions" [ref=e2468]:
+                    - columnheader "Select all rows" [ref=e507]:
+                      - checkbox "Select all rows" [ref=e511]
+                    - columnheader "Project Ref Sort ascending Pin column Filter Project Ref PRJ-12345 Clear filter" [ref=e2469]:
+                      - generic [ref=e513]:
+                        - generic [ref=e514]:
+                          - generic [ref=e515]: Project Ref
+                          - button "Sort ascending" [ref=e516]:
+                            - img
+                        - button "Pin column" [ref=e517]:
+                          - img
+                      - generic [ref=e519]:
+                        - generic [ref=e520]: Filter Project Ref
+                        - img [ref=e521]
+                        - textbox "Filter Project Ref" [active] [ref=e524]: PRJ-12345
+                        - button "Clear filter" [ref=e2470]:
+                          - generic [ref=e2471]: ×
+                    - columnheader "Project Name Sort ascending Filter Project Name" [ref=e525]:
+                      - generic [ref=e527]:
+                        - generic [ref=e528]: Project Name
+                        - button "Sort ascending" [ref=e529]:
+                          - img
+                      - generic [ref=e531]:
+                        - generic [ref=e532]: Filter Project Name
+                        - img [ref=e533]
+                        - textbox "Filter Project Name" [ref=e536]
+                    - columnheader "Funding Round Sort ascending Filter Funding Round" [ref=e537]:
+                      - generic [ref=e539]:
+                        - generic [ref=e540]: Funding Round
+                        - button "Sort ascending" [ref=e541]:
+                          - img
+                      - generic [ref=e543]:
+                        - generic [ref=e544]: Filter Funding Round
+                        - img [ref=e545]
+                        - textbox "Filter Funding Round" [ref=e548]
+                    - columnheader "Status Sort ascending Filter Status" [ref=e549]:
+                      - generic [ref=e551]:
+                        - generic [ref=e552]: Status
+                        - button "Sort ascending" [ref=e553]:
+                          - img
+                      - generic [ref=e555]:
+                        - generic [ref=e556]: Filter Status
+                        - img [ref=e557]
+                        - textbox "Filter Status" [ref=e560]
+                    - columnheader "Internal Status Sort ascending Filter Internal Status" [ref=e561]:
+                      - generic [ref=e563]:
+                        - generic [ref=e564]: Internal Status
+                        - button "Sort ascending" [ref=e565]:
+                          - img
+                      - generic [ref=e567]:
+                        - generic [ref=e568]: Filter Internal Status
+                        - img [ref=e569]
+                        - textbox "Filter Internal Status" [ref=e572]
+                    - columnheader "Application Type Sort ascending Filter Application Type" [ref=e573]:
+                      - generic [ref=e575]:
+                        - generic [ref=e576]: Application Type
+                        - button "Sort ascending" [ref=e577]:
+                          - img
+                      - generic [ref=e579]:
+                        - generic [ref=e580]: Filter Application Type
+                        - img [ref=e581]
+                        - textbox "Filter Application Type" [ref=e584]
+                    - columnheader "Organisation Type Sort ascending Filter Organisation Type" [ref=e585]:
+                      - generic [ref=e587]:
+                        - generic [ref=e588]: Organisation Type
+                        - button "Sort ascending" [ref=e589]:
+                          - img
+                      - generic [ref=e591]:
+                        - generic [ref=e592]: Filter Organisation Type
+                        - img [ref=e593]
+                        - textbox "Filter Organisation Type" [ref=e596]
+                    - columnheader "Applicant Organisation Sort ascending Filter Applicant Organisation" [ref=e597]:
+                      - generic [ref=e599]:
+                        - generic [ref=e600]: Applicant Organisation
+                        - button "Sort ascending" [ref=e601]:
+                          - img
+                      - generic [ref=e603]:
+                        - generic [ref=e604]: Filter Applicant Organisation
+                        - img [ref=e605]
+                        - textbox "Filter Applicant Organisation" [ref=e608]
+                    - columnheader "Actions" [ref=e609]:
+                      - generic [ref=e612]: Actions
+                - rowgroup [ref=e2472]:
+                  - row "No results found." [ref=e2473]:
+                    - cell "No results found." [ref=e2474]
+              - generic [ref=e2460]:
+                - generic [ref=e2461]:
+                  - text: Showing 0 of
+                  - strong [ref=e2463]: "0"
+                  - text: results
+                - generic [ref=e2464]:
+                  - button "Go to first page" [disabled]:
+                    - img
+                  - button "Go to previous page" [disabled]:
+                    - img
+                  - generic [ref=e2465]: Page 1 of 1
+                  - button "Go to next page" [disabled]:
+                    - img
+                  - button "Go to last page" [disabled]:
+                    - img
+  - region "Notifications (F8)":
+    - list

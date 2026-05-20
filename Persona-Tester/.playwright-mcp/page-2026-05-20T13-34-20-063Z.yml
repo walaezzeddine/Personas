@@ -1,0 +1,221 @@
+- generic [ref=e2]:
+  - generic [ref=e12]:
+    - generic [ref=e14]:
+      - generic [ref=e15]:
+        - generic [ref=e16]: We use cookies
+        - img [ref=e17]
+      - generic [ref=e19]:
+        - generic [ref=e20]: This site uses essential cookies only. See our Cookie Policy for more information.
+        - link "Learn more" [ref=e21] [cursor=pointer]:
+          - /url: https://scheme-management.s3.eu-west-2.amazonaws.com/QA/Scheme+Manager+Platform+_Cookie+Notice+_V3-010925.pdf
+      - button "Close" [ref=e23]
+    - generic [ref=e24]:
+      - complementary [ref=e25]:
+        - generic [ref=e26]:
+          - generic [ref=e27]:
+            - link "Scheme Manager" [ref=e29] [cursor=pointer]:
+              - /url: /forms
+              - generic [ref=e31]: Scheme Manager
+            - button "Collapse sidebar" [ref=e32]:
+              - img
+              - generic [ref=e33]: Collapse sidebar
+          - navigation [ref=e35]:
+            - link "Projects" [ref=e36] [cursor=pointer]:
+              - /url: /projects
+              - img [ref=e37]
+              - generic [ref=e40]: Projects
+            - link "M&R Reports" [ref=e41] [cursor=pointer]:
+              - /url: /mr-reports
+              - img [ref=e42]
+              - generic [ref=e45]: M&R Reports
+            - link "Funding Rounds" [ref=e46] [cursor=pointer]:
+              - /url: /funding-rounds
+              - img [ref=e47]
+              - generic [ref=e50]: Funding Rounds
+            - link "Form Builder" [ref=e51] [cursor=pointer]:
+              - /url: /forms
+              - img [ref=e52]
+              - generic [ref=e55]: Form Builder
+            - link "Users" [ref=e56] [cursor=pointer]:
+              - /url: /users
+              - img [ref=e57]
+              - generic [ref=e60]: Users
+      - main [ref=e61]:
+        - generic [ref=e62]:
+          - img "DESNZ Logo" [ref=e66]
+          - generic [ref=e67]:
+            - button "b" [ref=e68]:
+              - generic [ref=e70]: b
+            - button "Toggle theme" [ref=e71]:
+              - img
+              - generic [ref=e72]: Toggle theme
+        - generic [ref=e73]:
+          - generic [ref=e75]:
+            - link "Home" [ref=e76] [cursor=pointer]:
+              - /url: /
+              - img [ref=e77]
+              - generic [ref=e80]: Home
+            - img [ref=e82]
+            - generic [ref=e84]:
+              - img [ref=e86]
+              - text: Form Builder
+          - generic [ref=e686]:
+            - generic [ref=e687]:
+              - heading "Forms" [level=1] [ref=e690]
+              - button "Create Form" [ref=e692]:
+                - img
+                - text: Create Form
+            - generic [ref=e693]:
+              - generic [ref=e695]:
+                - generic [ref=e696]: Search all columns
+                - img [ref=e697]
+                - textbox "Search all columns" [ref=e700]:
+                  - /placeholder: Search all columns...
+              - table [ref=e704]:
+                - rowgroup [ref=e705]:
+                  - row "Name Sort ascending Filter Name Description Sort ascending Filter Description Status Sort ascending Filter Status Form Type Sort ascending Filter Form Type Project Type Sort ascending Filter Project Type Actions" [ref=e706]:
+                    - columnheader "Name Sort ascending Filter Name" [ref=e707]:
+                      - generic [ref=e709]:
+                        - generic [ref=e710]: Name
+                        - button "Sort ascending" [ref=e711]:
+                          - img
+                      - generic [ref=e713]:
+                        - generic [ref=e714]: Filter Name
+                        - img [ref=e715]
+                        - textbox "Filter Name" [ref=e718]
+                    - columnheader "Description Sort ascending Filter Description" [ref=e719]:
+                      - generic [ref=e721]:
+                        - generic [ref=e722]: Description
+                        - button "Sort ascending" [ref=e723]:
+                          - img
+                      - generic [ref=e725]:
+                        - generic [ref=e726]: Filter Description
+                        - img [ref=e727]
+                        - textbox "Filter Description" [ref=e730]
+                    - columnheader "Status Sort ascending Filter Status" [ref=e731]:
+                      - generic [ref=e733]:
+                        - generic [ref=e734]: Status
+                        - button "Sort ascending" [ref=e735]:
+                          - img
+                      - generic [ref=e737]:
+                        - generic [ref=e738]: Filter Status
+                        - img [ref=e739]
+                        - textbox "Filter Status" [ref=e742]
+                    - columnheader "Form Type Sort ascending Filter Form Type" [ref=e743]:
+                      - generic [ref=e745]:
+                        - generic [ref=e746]: Form Type
+                        - button "Sort ascending" [ref=e747]:
+                          - img
+                      - generic [ref=e749]:
+                        - generic [ref=e750]: Filter Form Type
+                        - img [ref=e751]
+                        - textbox "Filter Form Type" [ref=e754]
+                    - columnheader "Project Type Sort ascending Filter Project Type" [ref=e755]:
+                      - generic [ref=e757]:
+                        - generic [ref=e758]: Project Type
+                        - button "Sort ascending" [ref=e759]:
+                          - img
+                      - generic [ref=e761]:
+                        - generic [ref=e762]: Filter Project Type
+                        - img [ref=e763]
+                        - textbox "Filter Project Type" [ref=e766]
+                    - columnheader "Actions" [ref=e767]:
+                      - generic [ref=e770]: Actions
+                - rowgroup [ref=e771]:
+                  - row [ref=e772]:
+                    - cell [ref=e773]
+                    - cell [ref=e774]
+                    - cell [ref=e775]
+                    - cell [ref=e776]
+                    - cell [ref=e777]
+                    - cell [ref=e778]
+                    - cell [ref=e779]
+                  - row [ref=e780]:
+                    - cell [ref=e781]
+                    - cell [ref=e782]
+                    - cell [ref=e783]
+                    - cell [ref=e784]
+                    - cell [ref=e785]
+                    - cell [ref=e786]
+                    - cell [ref=e787]
+                  - row [ref=e788]:
+                    - cell [ref=e789]
+                    - cell [ref=e790]
+                    - cell [ref=e791]
+                    - cell [ref=e792]
+                    - cell [ref=e793]
+                    - cell [ref=e794]
+                    - cell [ref=e795]
+                  - row [ref=e796]:
+                    - cell [ref=e797]
+                    - cell [ref=e798]
+                    - cell [ref=e799]
+                    - cell [ref=e800]
+                    - cell [ref=e801]
+                    - cell [ref=e802]
+                    - cell [ref=e803]
+                  - row [ref=e804]:
+                    - cell [ref=e805]
+                    - cell [ref=e806]
+                    - cell [ref=e807]
+                    - cell [ref=e808]
+                    - cell [ref=e809]
+                    - cell [ref=e810]
+                    - cell [ref=e811]
+                  - row [ref=e812]:
+                    - cell [ref=e813]
+                    - cell [ref=e814]
+                    - cell [ref=e815]
+                    - cell [ref=e816]
+                    - cell [ref=e817]
+                    - cell [ref=e818]
+                    - cell [ref=e819]
+                  - row [ref=e820]:
+                    - cell [ref=e821]
+                    - cell [ref=e822]
+                    - cell [ref=e823]
+                    - cell [ref=e824]
+                    - cell [ref=e825]
+                    - cell [ref=e826]
+                    - cell [ref=e827]
+                  - row [ref=e828]:
+                    - cell [ref=e829]
+                    - cell [ref=e830]
+                    - cell [ref=e831]
+                    - cell [ref=e832]
+                    - cell [ref=e833]
+                    - cell [ref=e834]
+                    - cell [ref=e835]
+                  - row [ref=e836]:
+                    - cell [ref=e837]
+                    - cell [ref=e838]
+                    - cell [ref=e839]
+                    - cell [ref=e840]
+                    - cell [ref=e841]
+                    - cell [ref=e842]
+                    - cell [ref=e843]
+                  - row [ref=e844]:
+                    - cell [ref=e845]
+                    - cell [ref=e846]
+                    - cell [ref=e847]
+                    - cell [ref=e848]
+                    - cell [ref=e849]
+                    - cell [ref=e850]
+                    - cell [ref=e851]
+              - generic [ref=e852]:
+                - generic [ref=e853]:
+                  - text: Showing 0 of
+                  - strong [ref=e854]: "0"
+                  - text: results
+                - generic [ref=e855]:
+                  - button "Go to first page" [disabled]:
+                    - img
+                  - button "Go to previous page" [disabled]:
+                    - img
+                  - generic [ref=e856]: Page 1 of 1
+                  - button "Go to next page" [disabled]:
+                    - img
+                  - button "Go to last page" [disabled]:
+                    - img
+  - region "Notifications (F8)":
+    - list

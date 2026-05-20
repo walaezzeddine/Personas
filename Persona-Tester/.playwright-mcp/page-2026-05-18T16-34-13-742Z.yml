@@ -1,0 +1,319 @@
+- generic [ref=e2]:
+  - generic [ref=e8]:
+    - complementary [ref=e9]:
+      - generic [ref=e10]:
+        - generic [ref=e11]:
+          - link "Scheme Manager" [ref=e13] [cursor=pointer]:
+            - /url: /forms
+            - generic [ref=e15]: Scheme Manager
+          - button "Collapse sidebar" [ref=e16]:
+            - img
+            - generic [ref=e17]: Collapse sidebar
+        - navigation [ref=e19]:
+          - link "Projects" [ref=e20] [cursor=pointer]:
+            - /url: /projects
+            - img [ref=e21]
+            - generic [ref=e24]: Projects
+          - link "M&R Reports" [ref=e25] [cursor=pointer]:
+            - /url: /mr-reports
+            - img [ref=e26]
+            - generic [ref=e29]: M&R Reports
+          - link "Funding Rounds" [ref=e30] [cursor=pointer]:
+            - /url: /funding-rounds
+            - img [ref=e31]
+            - generic [ref=e34]: Funding Rounds
+          - link "Form Builder" [ref=e35] [cursor=pointer]:
+            - /url: /forms
+            - img [ref=e36]
+            - generic [ref=e39]: Form Builder
+          - link "Users" [ref=e40] [cursor=pointer]:
+            - /url: /users
+            - img [ref=e41]
+            - generic [ref=e44]: Users
+    - main [ref=e45]:
+      - generic [ref=e46]:
+        - img "DESNZ Logo" [ref=e50]
+        - generic [ref=e51]:
+          - button "b" [ref=e52]:
+            - generic [ref=e54]: b
+          - button "Toggle theme" [ref=e55]:
+            - img
+            - generic [ref=e56]: Toggle theme
+      - generic [ref=e57]:
+        - generic [ref=e59]:
+          - link "Home" [ref=e60] [cursor=pointer]:
+            - /url: /
+            - img [ref=e61]
+            - generic [ref=e64]: Home
+          - img [ref=e66]
+          - generic [ref=e68]:
+            - img [ref=e70]
+            - text: Form Builder
+        - generic [ref=e75]:
+          - generic [ref=e76]:
+            - heading "Forms" [level=1] [ref=e79]
+            - button "Create Form" [ref=e81]:
+              - img
+              - text: Create Form
+          - generic [ref=e82]:
+            - generic [ref=e84]:
+              - generic [ref=e85]: Search all columns
+              - img [ref=e86]
+              - textbox "Search all columns" [active] [ref=e89]:
+                - /placeholder: Search all columns...
+                - text: Application Form
+              - button "Clear search" [ref=e387]:
+                - generic [ref=e388]: ×
+            - table [ref=e93]:
+              - rowgroup [ref=e94]:
+                - row "Name Sort ascending Filter Name Description Sort ascending Filter Description Status Sort ascending Filter Status Form Type Sort ascending Filter Form Type Project Type Sort ascending Filter Project Type Actions" [ref=e95]:
+                  - columnheader "Name Sort ascending Filter Name" [ref=e96]:
+                    - generic [ref=e98]:
+                      - generic [ref=e99]: Name
+                      - button "Sort ascending" [ref=e100]:
+                        - img
+                    - generic [ref=e102]:
+                      - generic [ref=e103]: Filter Name
+                      - img [ref=e104]
+                      - textbox "Filter Name" [ref=e107]
+                  - columnheader "Description Sort ascending Filter Description" [ref=e108]:
+                    - generic [ref=e110]:
+                      - generic [ref=e111]: Description
+                      - button "Sort ascending" [ref=e112]:
+                        - img
+                    - generic [ref=e114]:
+                      - generic [ref=e115]: Filter Description
+                      - img [ref=e116]
+                      - textbox "Filter Description" [ref=e119]
+                  - columnheader "Status Sort ascending Filter Status" [ref=e120]:
+                    - generic [ref=e122]:
+                      - generic [ref=e123]: Status
+                      - button "Sort ascending" [ref=e124]:
+                        - img
+                    - generic [ref=e126]:
+                      - generic [ref=e127]: Filter Status
+                      - img [ref=e128]
+                      - textbox "Filter Status" [ref=e131]
+                  - columnheader "Form Type Sort ascending Filter Form Type" [ref=e132]:
+                    - generic [ref=e134]:
+                      - generic [ref=e135]: Form Type
+                      - button "Sort ascending" [ref=e136]:
+                        - img
+                    - generic [ref=e138]:
+                      - generic [ref=e139]: Filter Form Type
+                      - img [ref=e140]
+                      - textbox "Filter Form Type" [ref=e143]
+                  - columnheader "Project Type Sort ascending Filter Project Type" [ref=e144]:
+                    - generic [ref=e146]:
+                      - generic [ref=e147]: Project Type
+                      - button "Sort ascending" [ref=e148]:
+                        - img
+                    - generic [ref=e150]:
+                      - generic [ref=e151]: Filter Project Type
+                      - img [ref=e152]
+                      - textbox "Filter Project Type" [ref=e155]
+                  - columnheader "Actions" [ref=e156]:
+                    - generic [ref=e159]: Actions
+              - rowgroup [ref=e389]:
+                - row "HNES Capital Application Form v9.0 Draft Application CAPITAL View Edit Delete" [ref=e390]:
+                  - cell "HNES Capital Application Form v9.0" [ref=e391]:
+                    - generic "HNES Capital Application Form v9.0" [ref=e393]
+                  - cell [ref=e394]
+                  - cell "Draft" [ref=e395]:
+                    - generic [ref=e397]:
+                      - img
+                      - generic [ref=e398]: Draft
+                  - cell "Application" [ref=e399]:
+                    - generic [ref=e400]: Application
+                  - cell "CAPITAL" [ref=e401]:
+                    - generic [ref=e404]: CAPITAL
+                  - cell "View Edit Delete" [ref=e405]:
+                    - generic [ref=e407]:
+                      - button "View" [ref=e408]:
+                        - img
+                      - button "Edit" [ref=e409]:
+                        - img
+                      - button "Delete" [ref=e410]:
+                        - img
+                - row "HNES Revenue Application Form v9.0 This application form is for Revenue application submissions to the Heat Network Efficiency Scheme Draft Application REVENUE View Edit Delete" [ref=e411]:
+                  - cell "HNES Revenue Application Form v9.0" [ref=e412]:
+                    - generic "HNES Revenue Application Form v9.0" [ref=e414]
+                  - cell "This application form is for Revenue application submissions to the Heat Network Efficiency Scheme" [ref=e415]:
+                    - generic "This application form is for Revenue application submissions to the Heat Network Efficiency Scheme" [ref=e417]
+                  - cell "Draft" [ref=e418]:
+                    - generic [ref=e420]:
+                      - img
+                      - generic [ref=e421]: Draft
+                  - cell "Application" [ref=e422]:
+                    - generic [ref=e423]: Application
+                  - cell "REVENUE" [ref=e424]:
+                    - generic [ref=e427]: REVENUE
+                  - cell "View Edit Delete" [ref=e428]:
+                    - generic [ref=e430]:
+                      - button "View" [ref=e431]:
+                        - img
+                      - button "Edit" [ref=e432]:
+                        - img
+                      - button "Delete" [ref=e433]:
+                        - img
+                - row "HNES Capital Application Form v11.0 This application form is for Capital application submissions to the Heat Network Efficiency Scheme Archived Application CAPITAL View" [ref=e434]:
+                  - cell "HNES Capital Application Form v11.0" [ref=e435]:
+                    - generic "HNES Capital Application Form v11.0" [ref=e437]
+                  - cell "This application form is for Capital application submissions to the Heat Network Efficiency Scheme" [ref=e438]:
+                    - generic "This application form is for Capital application submissions to the Heat Network Efficiency Scheme" [ref=e440]
+                  - cell "Archived" [ref=e441]:
+                    - generic [ref=e444]: Archived
+                  - cell "Application" [ref=e445]:
+                    - generic [ref=e446]: Application
+                  - cell "CAPITAL" [ref=e447]:
+                    - generic [ref=e450]: CAPITAL
+                  - cell "View" [ref=e451]:
+                    - button "View" [ref=e454]:
+                      - img
+                - row "GHNF Application Form v0.1 A mini application for for setting up a GHNF project in Scheme Manager Draft Application CAPITAL View Edit Delete" [ref=e455]:
+                  - cell "GHNF Application Form v0.1" [ref=e456]:
+                    - generic "GHNF Application Form v0.1" [ref=e458]
+                  - cell "A mini application for for setting up a GHNF project in Scheme Manager" [ref=e459]:
+                    - generic "A mini application for for setting up a GHNF project in Scheme Manager" [ref=e461]
+                  - cell "Draft" [ref=e462]:
+                    - generic [ref=e464]:
+                      - img
+                      - generic [ref=e465]: Draft
+                  - cell "Application" [ref=e466]:
+                    - generic [ref=e467]: Application
+                  - cell "CAPITAL" [ref=e468]:
+                    - generic [ref=e471]: CAPITAL
+                  - cell "View Edit Delete" [ref=e472]:
+                    - generic [ref=e474]:
+                      - button "View" [ref=e475]:
+                        - img
+                      - button "Edit" [ref=e476]:
+                        - img
+                      - button "Delete" [ref=e477]:
+                        - img
+                - row "Test Prefilling from the application form to M&R 2 Test Hatem Archived M&R HNES Monthly Capital View" [ref=e478]:
+                  - cell "Test Prefilling from the application form to M&R 2" [ref=e479]:
+                    - generic "Test Prefilling from the application form to M&R 2" [ref=e481]
+                  - cell "Test Hatem" [ref=e482]:
+                    - generic "Test Hatem" [ref=e484]
+                  - cell "Archived" [ref=e485]:
+                    - generic [ref=e488]: Archived
+                  - cell "M&R" [ref=e489]:
+                    - generic [ref=e490]: M&R
+                  - cell "HNES Monthly Capital" [ref=e491]:
+                    - generic [ref=e494]: HNES Monthly Capital
+                  - cell "View" [ref=e495]:
+                    - button "View" [ref=e498]:
+                      - img
+                - row "HNES Capital Application Form v9.0 This application form is for Capital application submissions to the Heat Network Efficiency Scheme Draft Application CAPITAL View Edit Delete" [ref=e499]:
+                  - cell "HNES Capital Application Form v9.0" [ref=e500]:
+                    - generic "HNES Capital Application Form v9.0" [ref=e502]
+                  - cell "This application form is for Capital application submissions to the Heat Network Efficiency Scheme" [ref=e503]:
+                    - generic "This application form is for Capital application submissions to the Heat Network Efficiency Scheme" [ref=e505]
+                  - cell "Draft" [ref=e506]:
+                    - generic [ref=e508]:
+                      - img
+                      - generic [ref=e509]: Draft
+                  - cell "Application" [ref=e510]:
+                    - generic [ref=e511]: Application
+                  - cell "CAPITAL" [ref=e512]:
+                    - generic [ref=e515]: CAPITAL
+                  - cell "View Edit Delete" [ref=e516]:
+                    - generic [ref=e518]:
+                      - button "View" [ref=e519]:
+                        - img
+                      - button "Edit" [ref=e520]:
+                        - img
+                      - button "Delete" [ref=e521]:
+                        - img
+                - row "HNES Revenue Application Form v8.0 This application form is for Revenue application submissions to the Heat Network Efficiency Scheme Draft Application REVENUE View Edit Delete" [ref=e522]:
+                  - cell "HNES Revenue Application Form v8.0" [ref=e523]:
+                    - generic "HNES Revenue Application Form v8.0" [ref=e525]
+                  - cell "This application form is for Revenue application submissions to the Heat Network Efficiency Scheme" [ref=e526]:
+                    - generic "This application form is for Revenue application submissions to the Heat Network Efficiency Scheme" [ref=e528]
+                  - cell "Draft" [ref=e529]:
+                    - generic [ref=e531]:
+                      - img
+                      - generic [ref=e532]: Draft
+                  - cell "Application" [ref=e533]:
+                    - generic [ref=e534]: Application
+                  - cell "REVENUE" [ref=e535]:
+                    - generic [ref=e538]: REVENUE
+                  - cell "View Edit Delete" [ref=e539]:
+                    - generic [ref=e541]:
+                      - button "View" [ref=e542]:
+                        - img
+                      - button "Edit" [ref=e543]:
+                        - img
+                      - button "Delete" [ref=e544]:
+                        - img
+                - row "HNES Revenue Application Form v7.0 This application form is for Revenue application submissions to the Heat Network Efficiency Scheme Active Application REVENUE View" [ref=e545]:
+                  - cell "HNES Revenue Application Form v7.0" [ref=e546]:
+                    - generic "HNES Revenue Application Form v7.0" [ref=e548]
+                  - cell "This application form is for Revenue application submissions to the Heat Network Efficiency Scheme" [ref=e549]:
+                    - generic "This application form is for Revenue application submissions to the Heat Network Efficiency Scheme" [ref=e551]
+                  - cell "Active" [ref=e552]:
+                    - generic [ref=e554]:
+                      - img
+                      - generic [ref=e555]: Active
+                  - cell "Application" [ref=e556]:
+                    - generic [ref=e557]: Application
+                  - cell "REVENUE" [ref=e558]:
+                    - generic [ref=e561]: REVENUE
+                  - cell "View" [ref=e562]:
+                    - button "View" [ref=e565]:
+                      - img
+                - row "HNES Capital Application Form v9.0 This application form is for Capital application submissions to the Heat Network Efficiency Scheme Archived Application CAPITAL View" [ref=e566]:
+                  - cell "HNES Capital Application Form v9.0" [ref=e567]:
+                    - generic "HNES Capital Application Form v9.0" [ref=e569]
+                  - cell "This application form is for Capital application submissions to the Heat Network Efficiency Scheme" [ref=e570]:
+                    - generic "This application form is for Capital application submissions to the Heat Network Efficiency Scheme" [ref=e572]
+                  - cell "Archived" [ref=e573]:
+                    - generic [ref=e576]: Archived
+                  - cell "Application" [ref=e577]:
+                    - generic [ref=e578]: Application
+                  - cell "CAPITAL" [ref=e579]:
+                    - generic [ref=e582]: CAPITAL
+                  - cell "View" [ref=e583]:
+                    - button "View" [ref=e586]:
+                      - img
+                - row "HNES Capital Application Form v10.0 This application form is for Capital application submissions to the Heat Network Efficiency Scheme Draft Application CAPITAL View Edit Delete" [ref=e587]:
+                  - cell "HNES Capital Application Form v10.0" [ref=e588]:
+                    - generic "HNES Capital Application Form v10.0" [ref=e590]
+                  - cell "This application form is for Capital application submissions to the Heat Network Efficiency Scheme" [ref=e591]:
+                    - generic "This application form is for Capital application submissions to the Heat Network Efficiency Scheme" [ref=e593]
+                  - cell "Draft" [ref=e594]:
+                    - generic [ref=e596]:
+                      - img
+                      - generic [ref=e597]: Draft
+                  - cell "Application" [ref=e598]:
+                    - generic [ref=e599]: Application
+                  - cell "CAPITAL" [ref=e600]:
+                    - generic [ref=e603]: CAPITAL
+                  - cell "View Edit Delete" [ref=e604]:
+                    - generic [ref=e606]:
+                      - button "View" [ref=e607]:
+                        - img
+                      - button "Edit" [ref=e608]:
+                        - img
+                      - button "Delete" [ref=e609]:
+                        - img
+            - generic [ref=e379]:
+              - generic [ref=e380]:
+                - text: Showing
+                - strong [ref=e381]: 1-10
+                - text: of
+                - strong [ref=e382]: "32"
+                - text: results
+              - generic [ref=e383]:
+                - button "Go to first page" [disabled]:
+                  - img
+                - button "Go to previous page" [disabled]:
+                  - img
+                - generic [ref=e384]: Page 1 of 4
+                - button "Go to next page" [ref=e385]:
+                  - img
+                - button "Go to last page" [ref=e386]:
+                  - img
+  - region "Notifications (F8)":
+    - list

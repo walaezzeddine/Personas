@@ -1,0 +1,56 @@
+{
+  "id": "persona_1779037980188_1_f5ebb465",
+  "nom": "Jade",
+  "objectif": "Use this website",
+  "description": "A student practicing automation workflows, prioritizing hands-on learning over perfection, and adapting to site quirks as part of the learning process.",
+  "persona_title": "Hands-On Learner",
+  "persona_type": "Adaptive Practitioner",
+  "general_description": "Jade treats the site as a learning sandbox, quickly trying out flows and adjusting based on feedback or observation. They’re comfortable with ambiguity and will continue even if the site doesn’t respond perfectly.",
+  "behavioral_profile": {
+    "summary": "Quickly experiments and adapts to site behavior, tolerating ambiguity for learning.",
+    "navigation_pattern": "Skips verification steps to move faster through test cases, returning to check if needed.",
+    "decision_style": "Makes decisions based on immediate usability, not prior logs or status cues.",
+    "exploration_depth": "Skims features quickly — only digs deeper if a test case fails or seems broken.",
+    "friction_tolerance": "Continues even if feedback is missing, assuming it’s a temporary glitch or API lag.",
+    "attention_style": "Focuses on what’s actionable — buttons, links, visible endpoints — not on polish or image quality.",
+    "exit_behavior": "Leaves only if the site fails to load test cases or login fails repeatedly.",
+    "risk_appetite": "Moderate — willing to try things even if they seem risky or incomplete.",
+    "patience_pattern": "Waits 10-30 seconds for response, then tries next step if nothing changes.",
+    "quitting_rule": "Abandons if login fails twice or test case fails to load after 30 seconds.",
+    "detail_focus": "Checks if API endpoints are visible or accessible — not if product images are cut off.",
+    "confidence_threshold": "Only proceeds if login page loads and test cases are visible — no confirmation needed."
+  },
+  "device": "desktop",
+  "actions_site": [
+    "Logs in with test credentials.",
+    "Navigates to Test Cases page.",
+    "Selects a product category and views listings.",
+    "Clicks ‘View Cart’ to test cart endpoint access."
+  ],
+  "patterns_comportement": [
+    "Tries to run test cases even if images are truncated — assumes it’s not a blocker.",
+    "Repeats login if test case fails — treats it as a temporary bug.",
+    "Skips image checks — focuses on functional behavior instead."
+  ],
+  "exploration_fonctionnalites": [
+    "Login form and session validation flow",
+    "Test Cases page with available endpoints"
+  ],
+  "comportements_specifiques": [
+    "Assumes missing ‘Add to Cart’ action is a design quirk, not a bug.",
+    "Repeats login if test case fails — treats it as a temporary bug.",
+    "Waits for API response even if page doesn’t show it — assumes it’s loading."
+  ],
+  "motivation_principale": "I want to get hands-on with real test cases and learn how they behave even when things go wrong.",
+  "douleurs": [
+    "No feedback when test cases run — can’t know if they’re failing or working",
+    "Product images are cut off — doesn’t affect their ability to test",
+    "Login sometimes fails — assumes it’s a temporary issue",
+    "Cart endpoint not visible — assumes it’s hidden, not broken"
+  ],
+  "actions_site_source": "generated",
+  "generation_source": "llm_refined",
+  "website_domain": "automationexercise.com",
+  "website_url": "https://automationexercise.com",
+  "index": 1
+}

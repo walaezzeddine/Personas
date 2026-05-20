@@ -1,0 +1,30 @@
+playwright>=1.41.0
+langchain>=0.2.0
+langchain-openai>=0.1.0
+langchain-core>=0.2.0
+python-dotenv>=1.0.1
+openai>=1.12.0
+# MCP support (Playwright MCP server integration)
+mcp>=1.0.0
+langchain-mcp-adapters>=0.1.0
+langgraph>=0.2.0
+Pillow>=10.0.0
+fastapi>=0.115.0
+# starlette is resolved transitively by fastapi — don't pin independently, it
+# fights with mcp>=1.1.1 which requires starlette>=0.39 / anyio>=4.5.
+uvicorn>=0.24.0
+
+# Persona Generator - LLM Providers
+langchain-google-genai>=0.0.1
+
+# Web scraping & content extraction
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+
+# LLM-friendly crawling (primary WebsiteAnalyzer backend)
+crawl4ai>=0.4.0
+nest_asyncio>=1.6.0
+
+# Web search — optional fallback enrichment when crawl is blocked
+ddgs>=6.0
+browser-use>=0.1.0

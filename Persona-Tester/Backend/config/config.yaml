@@ -1,0 +1,33 @@
+llm:
+  provider: "openai"
+  model: "qwen/qwen3-vl-4b"
+  temperature: 0.1
+  max_tokens: 512
+  base_url: "http://127.0.0.1:1234/v1"
+  vision_provider: "openai"
+  vision_model: "qwen/qwen3-vl-4b"
+  vision_max_tokens: 512
+navigation:
+  max_steps: 60
+  action_delay: 0.5
+  action_timeout: 10000
+  page_timeout: 30000
+  page_content_limit: 1500
+browser:
+  headless: false
+  viewport:
+    width: 1280
+    height: 800
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+  vision_enabled: true
+  sandbox: true
+  screenshot_quality: 60
+  screenshot_width: 1024
+logging:
+  verbosity: "normal"
+  opentelemetry_enabled: false
+  screenshots_enabled: true
+  screenshots_dir: "screenshots"
+personas:
+  parallel_count: 1
+  history_limit: 10
