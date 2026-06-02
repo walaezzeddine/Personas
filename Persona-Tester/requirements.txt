@@ -12,6 +12,7 @@ Pillow>=10.0.0
 fastapi==0.104.0
 starlette==0.27.0
 uvicorn>=0.24.0
+langfuse>=3.0.0
 
 # Persona Generator - LLM Providers
 langchain-google-genai>=0.0.1

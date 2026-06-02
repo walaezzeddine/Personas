@@ -1,1 +1,0 @@
-# Persona Tester - src package
