@@ -1,12 +1,15 @@
+# Backend runtime configuration.
+# Sensitive values (base_url, API keys) should be kept in .env and read
+# via environment variables — do not commit credentials to version control.
 llm:
   provider: "openai"
-  model: "qwen/qwen3-vl-4b"
+  model: "Kimi-K2.6"
   temperature: 0.1
-  max_tokens: 512
-  base_url: "http://127.0.0.1:1234/v1"
+  max_tokens: 2000
+  base_url: "https://walaezzeddine-0083-resource.services.ai.azure.com/openai/v1"
   vision_provider: "openai"
-  vision_model: "qwen/qwen3-vl-4b"
-  vision_max_tokens: 512
+  vision_model: "Kimi-K2.6"
+  vision_max_tokens: 1500
 navigation:
   max_steps: 60
   action_delay: 0.5

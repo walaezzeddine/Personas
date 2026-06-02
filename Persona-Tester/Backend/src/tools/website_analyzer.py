@@ -162,11 +162,15 @@ class WebsiteAnalyzer:
         if enable_scraping:
             if CRAWL4AI_AVAILABLE:
                 try:
-                    # Use nest_asyncio-safe runner: works inside FastAPI's event loop.
+                    # nest_asyncio lets run_until_complete work inside an already-running loop.
                     import nest_asyncio
 
                     nest_asyncio.apply()
-                    loop = asyncio.get_event_loop()
+                    try:
+                        loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        loop = asyncio.new_event_loop()
+                        asyncio.set_event_loop(loop)
                     site_brief, pages_crawled = loop.run_until_complete(
                         self._crawl_with_crawl4ai(url)
                     )
@@ -209,6 +213,32 @@ class WebsiteAnalyzer:
             web_search_context=web_search_context,
         )
 
+        if pages_crawled:
+            enriched_pages: List[Dict[str, Any]] = []
+            for page in pages_crawled:
+                if not isinstance(page, dict):
+                    continue
+                raw_text = str(page.get("markdown") or page.get("content") or "")
+                page_controls = self._normalize_controls(page.get("observed_controls") or [])
+                if not page_controls:
+                    page_controls = self._extract_controls_from_text(raw_text)
+                page_required = self._normalize_required_labels(page.get("required_field_labels") or [])
+                if not page_required:
+                    page_required = self._extract_required_field_labels_from_text(raw_text)
+                enriched = self._build_page_structured_evidence(
+                    page_url=page.get("url", ""),
+                    page_title=page.get("title", domain),
+                    raw_text=raw_text,
+                    page_controls=page_controls,
+                    page_required=page_required,
+                )
+                merged = dict(page)
+                merged.update(enriched)
+                if "task_fields" not in merged:
+                    merged["task_fields"] = [control["label"] for control in page_controls[:18]]
+                enriched_pages.append(merged)
+            pages_crawled = enriched_pages
+
         analysis["pages_crawled"] = pages_crawled
         analysis["crawl_engine"] = crawl_engine
         analysis["scraping_enabled"] = enable_scraping
@@ -219,6 +249,9 @@ class WebsiteAnalyzer:
             else "fallback-scraper" if crawl_engine == "fallback"
             else "url-based"
         )
+        if pages_crawled:
+            structured = self._aggregate_page_structured_evidence(pages_crawled)
+            analysis.update(structured)
         return analysis
 
     def analyze_from_crawled_pages(
@@ -309,6 +342,7 @@ class WebsiteAnalyzer:
         analysis["num_pages_successful"] = len(successful_pages)
         analysis["observed_controls"] = observed_controls[:80]
         analysis["required_field_labels"] = self._unique_keep_order(required_field_labels)[:16]
+        analysis.update(self._aggregate_page_structured_evidence(pages_for_brief))
         
         return analysis
 
@@ -352,12 +386,25 @@ class WebsiteAnalyzer:
                 + "\n".join(f"- {label}" for label in page_required[:8])
             )
 
+        enriched = cls._build_page_structured_evidence(
+            page_url=page.get("url", ""),
+            page_title=page.get("title", domain),
+            raw_text=raw_text,
+            page_controls=page_controls,
+            page_required=page_required,
+        )
+
         return {
             "url": page.get("url", ""),
             "title": page.get("title", domain),
             "word_count": len(raw_text.split()),
             "markdown": markdown,
             "task_fields": task_fields,
+            "page_role": enriched["page_role"],
+            "page_keywords": enriched["page_keywords"],
+            "observed_tables": enriched["observed_tables"],
+            "observed_dialogs": enriched["observed_dialogs"],
+            "observed_verification_targets": enriched["observed_verification_targets"],
         }
 
     @staticmethod
@@ -396,6 +443,250 @@ class WebsiteAnalyzer:
             seen.add(key)
             normalized.append(label)
         return normalized
+
+    @staticmethod
+    def _keyword_tokens(*values: str) -> List[str]:
+        stopwords = {
+            "the", "and", "for", "with", "from", "that", "this", "into", "over",
+            "your", "their", "then", "when", "using", "visible", "relevant",
+            "site", "website", "page", "workflow", "state", "area", "path",
+            "name", "title", "button", "link", "field", "option",
+            "une", "des", "les", "pour", "avec", "dans", "sur", "ces",
+            "a", "an", "to", "of", "in", "on",
+        }
+        tokens: List[str] = []
+        for value in values:
+            for token in re.findall(r"[a-z0-9&]+", str(value or "").lower()):
+                if len(token) > 2 and token not in stopwords and token not in tokens:
+                    tokens.append(token)
+        return tokens
+
+    @classmethod
+    def _derive_page_keywords(
+        cls,
+        page_url: str,
+        page_title: str,
+        raw_text: str,
+        page_controls: List[Dict[str, str]],
+        page_required: List[str],
+    ) -> List[str]:
+        samples: List[str] = [page_url, page_title]
+        samples.extend(control.get("label", "") for control in page_controls[:16])
+        samples.extend(page_required[:8])
+        samples.append(raw_text[:1200])
+        keywords = cls._keyword_tokens(*samples)
+        preferred = [
+            token for token in keywords
+            if token in {
+                "projects", "project", "users", "user", "assign", "assigned", "assignment",
+                "actions", "search", "forms", "form", "status", "roles", "email",
+                "confirm", "save", "create", "publish",
+            }
+        ]
+        remaining = [token for token in keywords if token not in preferred]
+        return (preferred + remaining)[:12]
+
+    @classmethod
+    def _infer_page_role(
+        cls,
+        page_url: str,
+        page_title: str,
+        raw_text: str,
+        page_controls: List[Dict[str, str]],
+        page_required: List[str],
+    ) -> str:
+        haystack = " ".join(
+            [
+                str(page_url or ""),
+                str(page_title or ""),
+                str(raw_text or "")[:1200],
+                " ".join(control.get("label", "") for control in page_controls[:16]),
+                " ".join(page_required[:8]),
+            ]
+        ).lower()
+        path = urlparse(str(page_url or "")).path.lower().rstrip("/")
+        control_labels = " ".join(control.get("label", "") for control in page_controls[:24]).lower()
+        if any(token in haystack for token in ["sign in", "enter your password", "/login", "verifypassword", "callback"]):
+            return "auth"
+        if any(token in haystack for token in ["assign user", "assign the applicant user", "confirm assignment"]):
+            return "assignment"
+        if (
+            re.search(r"/(?:new|create|builder|edit)(?:/|$)", path)
+            or page_required
+            or re.search(r"\b(?:create|new|publish|submit)\b|\bsave\b", control_labels)
+        ):
+            return "create"
+        if any(token in haystack for token in ["search all columns", "page 1 of", "actions column", "showing **1-10**"]):
+            return "list"
+        if any(token in haystack for token in ["assigned projects", "assigned users", "success", "confirmation"]):
+            return "verification"
+        path_leaf = path.rsplit("/", 1)[-1] if path else ""
+        if re.fullmatch(r"[a-z0-9-]+s", path_leaf or ""):
+            return "list"
+        return "detail"
+
+    @classmethod
+    def _extract_observed_tables(
+        cls,
+        page_url: str,
+        page_title: str,
+        raw_text: str,
+        page_controls: List[Dict[str, str]],
+    ) -> List[Dict[str, Any]]:
+        haystack = " ".join([str(page_url or ""), str(page_title or ""), str(raw_text or "")]).lower()
+        has_table_signal = any(token in haystack for token in ["search all columns", "page 1 of", "actions column", "showing **1-10**", "table"])
+        if not has_table_signal:
+            return []
+
+        # Derive table name from actual page title rather than hardcoded candidates
+        name = page_title.strip() if page_title and len(page_title.strip()) < 50 else "Records"
+
+        column_candidates = [
+            "Name", "Status", "Actions", "Type", "Description", "User", "Users",
+            "Project", "Projects", "Role", "Email",
+        ]
+        columns = [candidate for candidate in column_candidates if candidate.lower() in haystack][:8]
+
+        action_markers = ("assign", "edit", "view", "delete", "open", "manage", "publish", "save")
+        row_actions = [
+            control.get("label", "")
+            for control in page_controls
+            if control.get("kind") in {"button", "link", "option"}
+            and any(marker in str(control.get("label", "")).lower() for marker in action_markers)
+        ]
+        row_actions = cls._unique_keep_order(row_actions)[:8]
+
+        return [{
+            "name": name,
+            "columns": columns,
+            "row_actions": row_actions,
+        }]
+
+    @classmethod
+    def _extract_observed_dialogs(
+        cls,
+        page_title: str,
+        raw_text: str,
+        page_controls: List[Dict[str, str]],
+    ) -> List[Dict[str, Any]]:
+        haystack = " ".join([str(page_title or ""), str(raw_text or "")]).lower()
+        title = ""
+        for candidate in ("Assign User", "Confirm Assignment", "Enter your password", "Sign in"):
+            if candidate.lower() in haystack:
+                title = candidate
+                break
+        if not title and any(
+            re.search(r"\b(?:create|new|publish|submit)\b|\bsave\b", str(control.get("label", "")).lower())
+            for control in page_controls
+        ):
+            title = "Create"
+        if not title:
+            return []
+
+        fields = [
+            control.get("label", "")
+            for control in page_controls
+            if control.get("kind") == "field"
+        ]
+        actions = [
+            control.get("label", "")
+            for control in page_controls
+            if control.get("kind") in {"button", "link", "option"}
+        ]
+        return [{
+            "title": title,
+            "fields": cls._unique_keep_order(fields)[:8],
+            "actions": cls._unique_keep_order(actions)[:8],
+        }]
+
+    @classmethod
+    def _extract_verification_targets(
+        cls,
+        raw_text: str,
+        page_controls: List[Dict[str, str]],
+    ) -> List[str]:
+        haystack = " ".join([str(raw_text or ""), " ".join(control.get("label", "") for control in page_controls)]).lower()
+        targets: List[str] = []
+        for candidate in (
+            "Assigned Projects",
+            "Assigned Users",
+            "Project Users",
+            "Assignments",
+            "Success",
+            "Confirmation",
+            "Status",
+        ):
+            if candidate.lower() in haystack and candidate not in targets:
+                targets.append(candidate)
+        return targets[:8]
+
+    @classmethod
+    def _build_page_structured_evidence(
+        cls,
+        page_url: str,
+        page_title: str,
+        raw_text: str,
+        page_controls: List[Dict[str, str]],
+        page_required: List[str],
+    ) -> Dict[str, Any]:
+        return {
+            "page_role": cls._infer_page_role(page_url, page_title, raw_text, page_controls, page_required),
+            "page_keywords": cls._derive_page_keywords(page_url, page_title, raw_text, page_controls, page_required),
+            "observed_tables": cls._extract_observed_tables(page_url, page_title, raw_text, page_controls),
+            "observed_dialogs": cls._extract_observed_dialogs(page_title, raw_text, page_controls),
+            "observed_verification_targets": cls._extract_verification_targets(raw_text, page_controls),
+        }
+
+    @classmethod
+    def _aggregate_page_structured_evidence(cls, pages: List[Dict[str, Any]]) -> Dict[str, Any]:
+        page_roles: List[Dict[str, str]] = []
+        page_keywords: List[str] = []
+        observed_tables: List[Dict[str, Any]] = []
+        observed_dialogs: List[Dict[str, Any]] = []
+        observed_verification_targets: List[str] = []
+
+        seen_roles: set[tuple[str, str]] = set()
+        seen_tables: set[str] = set()
+        seen_dialogs: set[str] = set()
+
+        for page in pages:
+            if not isinstance(page, dict):
+                continue
+
+            role = str(page.get("page_role") or "").strip()
+            url = str(page.get("url") or "").strip()
+            title = str(page.get("title") or "").strip()
+            if role and url and (url, role) not in seen_roles:
+                seen_roles.add((url, role))
+                page_roles.append({"url": url, "title": title, "role": role})
+
+            for keyword in page.get("page_keywords") or []:
+                if keyword not in page_keywords:
+                    page_keywords.append(keyword)
+
+            for table in page.get("observed_tables") or []:
+                key = json.dumps(table, sort_keys=True)
+                if key not in seen_tables:
+                    seen_tables.add(key)
+                    observed_tables.append(table)
+
+            for dialog in page.get("observed_dialogs") or []:
+                key = json.dumps(dialog, sort_keys=True)
+                if key not in seen_dialogs:
+                    seen_dialogs.add(key)
+                    observed_dialogs.append(dialog)
+
+            for target in page.get("observed_verification_targets") or []:
+                if target not in observed_verification_targets:
+                    observed_verification_targets.append(target)
+
+        return {
+            "page_roles": page_roles[:24],
+            "page_keywords": page_keywords[:40],
+            "observed_tables": observed_tables[:24],
+            "observed_dialogs": observed_dialogs[:24],
+            "observed_verification_targets": observed_verification_targets[:24],
+        }
 
     # ──────────────────────────────────────────────────────────────────────
     # crawl4ai fetch
@@ -560,16 +851,26 @@ class WebsiteAnalyzer:
         import ssl
 
         print(f"📥 Legacy fetch: {url}")
+        request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        # Try with proper SSL verification first.
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                content = response.read(50000)
+                return self._html_to_text(content.decode("utf-8", errors="ignore")), True
+        except ssl.SSLError:
+            pass  # fall through to no-verify attempt below
+        except Exception as e:
+            print(f"⚠️  urllib failed: {e}")
+        # Fall back to disabled SSL verification only for sites with self-signed/expired certs.
         try:
             context = ssl.create_default_context()
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
-            request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
             with urlopen(request, timeout=timeout, context=context) as response:
                 content = response.read(50000)
                 return self._html_to_text(content.decode("utf-8", errors="ignore")), True
         except Exception as e:
-            print(f"⚠️  urllib failed: {e}")
+            print(f"⚠️  urllib (no-SSL) failed: {e}")
 
         try:
             import requests
@@ -710,17 +1011,41 @@ Rules:
             print("🤖 Synthesizing analysis with LLM…")
             response = self.llm.invoke(messages)
             response_text = response.content if hasattr(response, "content") else str(response)
-            analysis = self._extract_json(response_text)
+            try:
+                analysis = self._extract_json(response_text)
+            except Exception as parse_error:
+                print(f"Analysis JSON parse failed; retrying with strict JSON prompt: {parse_error}")
+                retry_messages = messages + [
+                    HumanMessage(content=(
+                        "Your previous response was not valid JSON. Rewrite it as ONE valid JSON object "
+                        "matching the requested schema. Return JSON only: no markdown, no prose, no code fences, "
+                        "no comments. Escape all newlines inside string values as \\n.\n\n"
+                        "Invalid response to rewrite:\n"
+                        f"{response_text[:6000]}"
+                    ))
+                ]
+                retry_response = self.llm.invoke(retry_messages)
+                retry_text = retry_response.content if hasattr(retry_response, "content") else str(retry_response)
+                analysis = self._extract_json(retry_text)
             # Belt and suspenders: ensure url/domain are set correctly
             analysis["domain"] = analysis.get("domain") or domain
             analysis["url"] = analysis.get("url") or url
+            analysis["analysis_status"] = "llm_synthesized"
+            analysis["analysis_warning"] = ""
             # Ensure llm_context exists even if model omitted it
             if not analysis.get("llm_context"):
                 analysis["llm_context"] = self._synthesize_fallback_context(analysis, site_brief)
+                analysis["analysis_warning"] = "LLM omitted llm_context; synthesized deterministic context from structured analysis."
             return analysis
         except Exception as e:
             print(f"❌ Synthesis failed: {e}")
-            return self._structured_fallback_from_brief(url, domain, str(e), site_brief)
+            fallback = self._structured_fallback_from_brief(url, domain, str(e), site_brief)
+            fallback["analysis_status"] = "degraded_fallback"
+            fallback["analysis_warning"] = (
+                "LLM analysis JSON could not be parsed after retry; personas/scenarios were grounded "
+                "from crawler-derived fallback context."
+            )
+            return fallback
 
     @staticmethod
     def _extract_json(text: str) -> Dict[str, Any]:
@@ -982,102 +1307,144 @@ Rules:
         combined = " ".join(bodies)
         combined_lower = combined.lower()
 
-        nav_labels: List[str] = []
-        key_features: List[str] = []
+        # Nav labels from actual page titles (not hardcoded portal strings)
+        nav_labels: List[str] = cls._unique_keep_order(
+            [p["title"] for p in pages if p.get("title") and len(p["title"]) < 60]
+        )
+
+        # Detect generic action verbs present in actual content
+        _action_verbs = [
+            ("search", "search for records"),
+            ("filter", "filter records by criteria"),
+            ("creat", "create new entries"),
+            ("edit", "edit existing records"),
+            ("delet", "delete records"),
+            ("view", "view record details"),
+            ("upload", "upload files or documents"),
+            ("download", "download files or reports"),
+            ("submit", "submit forms"),
+            ("login", "log in to the platform"),
+            ("register", "register an account"),
+            ("checkout", "complete a purchase checkout"),
+            ("add to cart", "add items to cart"),
+            ("book", "make a booking or reservation"),
+            ("paginat", "paginate through result lists"),
+        ]
         user_actions: List[str] = []
-        forms_and_inputs: List[str] = []
-        pain_points: List[str] = []
-
-        for candidate in ["Projects", "M&R Reports", "Funding Rounds", "Form Builder", "Users", "Search all columns", "Collapse sidebar", "Toggle menu"]:
-            if candidate.lower() in combined_lower:
-                nav_labels.append(candidate)
-
-        for page_name, feature in [
-            ("Forms", "Browse and search the forms register"),
-            ("Projects", "Review project records and statuses"),
-            ("M&R Reports", "Monitor and filter M&R reports"),
-            ("Funding Rounds", "Inspect funding rounds and deadlines"),
-            ("Users", "Review users and roles"),
-        ]:
-            if page_name.lower() in combined_lower:
-                key_features.append(feature)
-
-        for needle, action in [
-            ("search all columns", "search across tabular records"),
-            ("filter", "filter records by column"),
-            ("forms", "review form records"),
-            ("projects", "browse project lists"),
-            ("m&r reports", "review M&R report statuses"),
-            ("funding rounds", "check funding round deadlines"),
-            ("users", "view users and role assignments"),
-            ("page 1 of", "paginate through long result lists"),
-        ]:
+        for needle, label in _action_verbs:
             if needle in combined_lower:
-                user_actions.append(action)
+                user_actions.append(label)
 
-        if "search all columns" in combined_lower:
-            forms_and_inputs.append("Global table search field")
+        # Detect form inputs from markdown patterns in combined content
+        forms_and_inputs: List[str] = []
+        input_patterns = re.findall(
+            r"(?:input|field|textbox|textarea|select|dropdown|checkbox|radio|search)[^\n]{0,60}",
+            combined_lower,
+        )
+        for pat in input_patterns[:10]:
+            snippet = pat.strip().capitalize()
+            if len(snippet) > 6:
+                forms_and_inputs.append(snippet)
 
-        filter_headers = re.findall(r"\b([A-Z][A-Za-z&/ ]+?) Filter [A-Z][A-Za-z&/ ]+\b", combined)
-        for header in filter_headers[:12]:
+        # Generic filter headers (e.g., "Status Filter", "Date Filter")
+        filter_headers = re.findall(r"\b([A-Z][A-Za-z ]{2,30}) [Ff]ilter\b", combined)
+        for header in filter_headers[:8]:
             forms_and_inputs.append(f"{header.strip()} filter field")
 
-        if "collapse sidebar" in combined_lower or "toggle menu" in combined_lower:
-            key_features.append("Sidebar navigation between admin sections")
-        if "showing **1-10**" in site_brief.lower() or "page 1 of" in combined_lower:
-            pain_points.append("Large paginated tables can slow down record discovery")
-        if "collapse sidebar" in combined_lower:
-            pain_points.append("Dense sidebar navigation may require extra orientation")
-        if "draft" in combined_lower and "archived" in combined_lower:
-            pain_points.append("Status-heavy records may require careful filtering")
+        # Pain points from structural cues in content
+        pain_points: List[str] = []
+        if "page 1 of" in combined_lower or "showing" in combined_lower:
+            pain_points.append("Large paginated result sets can slow down record discovery")
+        if "error" in combined_lower or "failed" in combined_lower:
+            pain_points.append("Error states may interrupt user flows")
+        if "loading" in combined_lower:
+            pain_points.append("Perceived performance may affect user patience")
 
-        key_features = cls._unique_keep_order(key_features)
-        user_actions = cls._unique_keep_order(user_actions)
+        # Classify site type heuristically from actual content
+        _ecomm = {"cart", "checkout", "product", "shop", "price", "buy", "order"}
+        _auth  = {"login", "sign in", "logout", "dashboard", "account", "profile"}
+        _blog  = {"blog", "article", "post", "author", "published", "category"}
+        _admin = {"admin", "manage", "users", "roles", "permissions", "settings", "reports"}
+        _saas  = {"workspace", "project", "task", "integration", "api key", "subscription"}
+
+        def _score(keywords: set) -> int:
+            return sum(1 for k in keywords if k in combined_lower)
+
+        scores = {
+            "ecommerce": _score(_ecomm),
+            "blog": _score(_blog),
+            "saas": _score(_saas),
+            "portal": _score(_admin),
+            "webapp": _score(_auth),
+        }
+        site_type = max(scores, key=scores.get) if any(scores.values()) else "website"
+
+        # Build purpose from actual domain + nav labels
+        page_areas = ", ".join(nav_labels[:5]) if nav_labels else domain
+        primary_purpose = f"Users interact with {domain} across areas including: {page_areas}."
+        description = (
+            f"This website ({domain}) covers sections such as {page_areas}. "
+            "The analysis is based on crawled page content."
+        )
+
+        # Target audience heuristic
+        if site_type in ("portal", "saas", "webapp") and _score(_auth) > 0:
+            audience_segment = "authenticated users and staff"
+            audience_chars = "users who log in to manage content or records"
+            audience_goals = ["find information quickly", "manage records", "complete tasks"]
+        else:
+            audience_segment = "general visitors"
+            audience_chars = "people browsing the website for information or services"
+            audience_goals = ["find relevant content", "navigate to desired sections"]
+
+        # Key features from page titles
+        key_features = cls._unique_keep_order(
+            [f"{title} section" for title in nav_labels[:6] if title]
+        ) or ["Content browsing", "Navigation between sections"]
+
+        user_actions = cls._unique_keep_order(user_actions) or ["browse content", "navigate sections"]
         forms_and_inputs = cls._unique_keep_order(forms_and_inputs)
         pain_points = cls._unique_keep_order(pain_points)
-        nav_labels = cls._unique_keep_order(nav_labels)
+
+        nav_pattern = (
+            f"Navigation across sections: {', '.join(nav_labels[:5])}"
+            if nav_labels
+            else "Standard page navigation"
+        )
 
         analysis = {
             "domain": domain,
             "url": url,
-            "site_type": "saas",
-            "primary_purpose": "Authenticated users manage forms, projects, reports, funding rounds, and user records in an administrative scheme management portal.",
-            "description": (
-                "This appears to be an authenticated back-office scheme management platform. "
-                "Users move between data-heavy admin sections such as forms, projects, reports, funding rounds, and users, using search and filtering to locate records."
-            ),
-            "industry": "tech",
+            "site_type": site_type,
+            "primary_purpose": primary_purpose,
+            "description": description,
+            "industry": "unknown",
             "pricing_model": "unknown",
             "target_audience": [
                 {
-                    "segment": "scheme administrators and internal operators",
-                    "characteristics": "authenticated staff using a record-management portal",
-                    "motivation": "manage operational records efficiently",
-                    "goals": ["find records quickly", "review statuses", "manage forms and users"],
+                    "segment": audience_segment,
+                    "characteristics": audience_chars,
+                    "motivation": "accomplish their goals on the platform",
+                    "goals": audience_goals,
                 }
             ],
-            "key_features": key_features or ["Administrative section navigation", "Searchable record tables"],
-            "user_actions": user_actions or ["navigate between sections", "search records", "filter tables"],
+            "key_features": key_features,
+            "user_actions": user_actions,
             "user_journey": {
-                "entry_point": "authenticated portal landing page",
-                "key_steps": (user_actions[:5] or ["navigate to a section", "search records", "filter results", "inspect a record"]),
-                "conversion_goal": "locate, review, and manage administrative records",
+                "entry_point": pages[0].get("title", "homepage") if pages else "homepage",
+                "key_steps": user_actions[:5] or ["navigate to a section", "find desired content"],
+                "conversion_goal": "complete intended tasks efficiently",
             },
-            "forms_and_inputs": forms_and_inputs or ["Search field", "Table filters"],
-            "navigation_patterns": (
-                "Sidebar-style navigation"
-                + (f" with sections such as {', '.join(nav_labels[:5])}" if nav_labels else "")
-                + ", plus paginated data tables."
-            ),
-            "user_pain_points": pain_points or ["Large tables can be hard to scan", "Dense navigation may slow discovery"],
-            "competitive_advantages": [
-                "Multiple administrative sections available in one portal",
-                "Search and filtering across table-based records",
-            ],
-            "design_style": "corporate",
-            "estimated_audience_size": "medium",
+            "forms_and_inputs": forms_and_inputs or [],
+            "navigation_patterns": nav_pattern,
+            "user_pain_points": pain_points or [],
+            "competitive_advantages": [],
+            "design_style": "unknown",
+            "estimated_audience_size": "unknown",
             "llm_context": "",
             "error": err,
+            "analysis_status": "degraded_fallback",
+            "analysis_warning": "Structured analysis was derived from crawled text after LLM synthesis failed.",
             "recovery_mode": "structured-brief-fallback",
         }
         analysis["llm_context"] = cls._synthesize_fallback_context(analysis, site_brief)
@@ -1118,6 +1485,8 @@ Rules:
                 f"### Raw snapshot (truncated)\n{site_brief[:1200] if site_brief else '(empty)'}"
             ),
             "error": err,
+            "analysis_status": "minimal_fallback",
+            "analysis_warning": "Only minimal analysis was available; generated outputs may be less grounded.",
         }
 
     # ──────────────────────────────────────────────────────────────────────

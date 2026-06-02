@@ -13,10 +13,13 @@ from typing import Optional, List, Dict, Any
 from urllib.parse import urlparse
 
 
+_DEFAULT_DB_PATH = str(Path(__file__).resolve().parents[2] / "database" / "persona_automation.db")
+
+
 class DatabaseManager:
     """Manages SQLite database operations for persona automation."""
-    
-    def __init__(self, db_path: str = "database/persona_automation.db"):
+
+    def __init__(self, db_path: str = _DEFAULT_DB_PATH):
         self.db_path = db_path
         self._ensure_db_exists()
     
@@ -67,6 +70,11 @@ class DatabaseManager:
                 website_id TEXT NOT NULL,
                 generation_session_id TEXT,
                 nom TEXT NOT NULL,
+                -- TODO: type_persona, device, vitesse, patience_sec, objectif duplicate
+                -- fields already stored in persona_json. These scalar columns exist for
+                -- SQL filtering/sorting; persona_json is the authoritative source.
+                -- A future migration should read persona_json and backfill these, then
+                -- drop the columns or keep only the ones actually used in WHERE clauses.
                 type_persona TEXT,
                 device TEXT DEFAULT 'desktop',
                 vitesse TEXT DEFAULT 'moyenne',
@@ -140,8 +148,46 @@ class DatabaseManager:
         self.ensure_playwright_table()
     
     def _connect(self) -> sqlite3.Connection:
-        """Create database connection."""
-        return sqlite3.connect(self.db_path)
+        """Create database connection with WAL mode. Auto-recovers from disk I/O errors."""
+        db_path = Path(self.db_path)
+        for attempt in range(3):
+            conn = None
+            try:
+                conn = sqlite3.connect(str(db_path), timeout=30)
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                except sqlite3.OperationalError:
+                    pass  # fall back to default journal if WAL unavailable
+                conn.execute("PRAGMA synchronous=NORMAL")
+                return conn
+            except sqlite3.OperationalError:
+                if conn:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                if attempt == 0:
+                    # Delete WAL/SHM sidecar files that may have been corrupted by a crash
+                    for ext in ("-wal", "-shm"):
+                        sidecar = db_path.parent / (db_path.name + ext)
+                        try:
+                            sidecar.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                elif attempt == 1 and db_path.exists():
+                    # Main db file is corrupt — back it up and let _ensure_db_exists recreate it
+                    backup = db_path.with_suffix(f".corrupt.{int(time.time())}.db")
+                    try:
+                        db_path.rename(backup)
+                        print(f"⚠️  Corrupt database backed up to {backup.name}; starting fresh.")
+                    except OSError:
+                        try:
+                            db_path.unlink()
+                        except OSError:
+                            pass
+                else:
+                    raise
+        raise sqlite3.OperationalError("Could not establish database connection after recovery")
     
     def _generate_id(self) -> str:
         """Generate unique ID."""
@@ -199,7 +245,7 @@ class DatabaseManager:
     def add_analysis(self, website_id: str, analysis: Dict, 
                      llm_provider: str, llm_model: str = None) -> str:
         """Save website analysis. Returns analysis_id."""
-        analysis_id = f"analysis_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        analysis_id = f"analysis_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
         
         conn = self._connect()
         cursor = conn.cursor()
@@ -231,7 +277,7 @@ class DatabaseManager:
                                   personas_requested: int, llm_provider: str,
                                   llm_model: str = None) -> str:
         """Start a new generation session. Returns session_id."""
-        session_id = f"gen_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        session_id = f"gen_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
         
         conn = self._connect()
         cursor = conn.cursor()
@@ -329,10 +375,12 @@ class DatabaseManager:
         conn.close()
 
         if row:
-            # Try to parse persona_json if available
+            # Schema: id(0) website_id(1) generation_session_id(2) nom(3) type_persona(4)
+            # device(5) vitesse(6) patience_sec(7) objectif(8) json_file_path(9)
+            # generated_by_llm(10) is_active(11) persona_json(12) created_at(13)
             try:
-                persona_json = json.loads(row[13]) if row[13] else {}
-            except:
+                persona_json = json.loads(row[12]) if row[12] else {}
+            except Exception:
                 persona_json = {}
 
             return {
@@ -454,6 +502,8 @@ class DatabaseManager:
                 error_message TEXT,
                 screenshot_base64 TEXT,
                 duration_ms INTEGER,
+                langfuse_trace_id TEXT,
+                langfuse_trace_url TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 completed_at DATETIME,
@@ -488,6 +538,14 @@ class DatabaseManager:
             cursor.execute(
                 "CREATE INDEX IF NOT EXISTS idx_playwright_executions_updated "
                 "ON playwright_test_executions(updated_at DESC)"
+            )
+        if "langfuse_trace_id" not in columns:
+            cursor.execute(
+                "ALTER TABLE playwright_test_executions ADD COLUMN langfuse_trace_id TEXT"
+            )
+        if "langfuse_trace_url" not in columns:
+            cursor.execute(
+                "ALTER TABLE playwright_test_executions ADD COLUMN langfuse_trace_url TEXT"
             )
         conn.commit()
         conn.close()
@@ -568,6 +626,7 @@ class DatabaseManager:
                 pte.url, pte.generated_script, pte.browser_name,
                 pte.status, pte.execution_log, pte.error_message,
                 pte.screenshot_base64, pte.duration_ms,
+                pte.langfuse_trace_id, pte.langfuse_trace_url,
                 pte.created_at, pte.completed_at,
                 p.nom as persona_name,
                 w.domain as website_domain,
@@ -605,11 +664,13 @@ class DatabaseManager:
                 "error_message": row[9],
                 "screenshot_base64": row[10],
                 "duration_ms": row[11],
-                "created_at": row[12],
-                "completed_at": row[13],
-                "persona_name": row[14],
-                "website_domain": row[15],
-                "dom_size": row[16],
+                "langfuse_trace_id": row[12],
+                "langfuse_trace_url": row[13],
+                "created_at": row[14],
+                "completed_at": row[15],
+                "persona_name": row[16],
+                "website_domain": row[17],
+                "dom_size": row[18],
             })
 
         return result
@@ -625,6 +686,7 @@ class DatabaseManager:
                 pte.url, pte.dom_snapshot, pte.generated_script, pte.browser_name,
                 pte.status, pte.execution_log, pte.error_message,
                 pte.screenshot_base64, pte.duration_ms,
+                pte.langfuse_trace_id, pte.langfuse_trace_url,
                 pte.created_at, pte.completed_at,
                 p.nom as persona_name,
                 w.domain as website_domain
@@ -660,10 +722,12 @@ class DatabaseManager:
             "error_message": row[10],
             "screenshot_base64": row[11],
             "duration_ms": row[12],
-            "created_at": row[13],
-            "completed_at": row[14],
-            "persona_name": row[15],
-            "website_domain": row[16],
+            "langfuse_trace_id": row[13],
+            "langfuse_trace_url": row[14],
+            "created_at": row[15],
+            "completed_at": row[16],
+            "persona_name": row[17],
+            "website_domain": row[18],
         }
 
     def update_playwright_script(self, execution_id: str, new_script: str) -> bool:
@@ -679,21 +743,41 @@ class DatabaseManager:
         conn.close()
         return updated
 
-    def update_playwright_execution(self, execution_id: str, status: str,
-                                     execution_log: str, error_message: str = None):
-        """Update the status, execution_log, and error_message of an execution."""
+    def update_playwright_execution(
+        self,
+        execution_id: str,
+        status: str,
+        execution_log: str,
+        error_message: str = None,
+        langfuse_trace_id: str = None,
+        langfuse_trace_url: str = None,
+        duration_ms: int = None,
+    ):
+        """Update execution status, logs, trace metadata, and duration."""
         conn = self._connect()
         cursor = conn.cursor()
         cursor.execute(
             """UPDATE playwright_test_executions
                SET status=?, execution_log=?, error_message=?,
+                   langfuse_trace_id=COALESCE(?, langfuse_trace_id),
+                   langfuse_trace_url=COALESCE(?, langfuse_trace_url),
+                   duration_ms=COALESCE(?, duration_ms),
                    updated_at=datetime('now'),
                    completed_at=CASE
                      WHEN ? = 'running' THEN NULL
                      ELSE datetime('now')
                    END
-               WHERE id=?""",
-            (status, execution_log, error_message, status, execution_id),
+                WHERE id=?""",
+            (
+                status,
+                execution_log,
+                error_message,
+                langfuse_trace_id,
+                langfuse_trace_url,
+                duration_ms,
+                status,
+                execution_id,
+            ),
         )
         conn.commit()
         conn.close()

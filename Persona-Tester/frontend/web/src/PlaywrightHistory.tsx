@@ -1,5 +1,6 @@
-import { useEffect, useState, useCallback } from 'react'
+import { Fragment, useEffect, useState, useCallback } from 'react'
 import { ScriptModal } from './ScriptModal'
+import { API_BASE } from './config'
 import './PlaywrightHistory.css'
 
 interface PlaywrightExecution {
@@ -12,6 +13,8 @@ interface PlaywrightExecution {
   browser_name: string
   status: string
   execution_log: unknown[]
+  langfuse_trace_id?: string
+  langfuse_trace_url?: string | null
   error_message: string | null
   screenshot_base64: string | null
   duration_ms: number
@@ -22,7 +25,28 @@ interface PlaywrightExecution {
   dom_size: number | null
 }
 
-const API_BASE = 'http://localhost:5000/api'
+const PASSED_STATUSES = new Set(['success', 'completed'])
+const FAILED_STATUSES = new Set(['error', 'failed'])
+const NOT_RUN_STATUSES = new Set(['scenario_generated', 'pending'])
+
+function isPassedStatus(status: string): boolean {
+  return PASSED_STATUSES.has(status)
+}
+
+function isFailedStatus(status: string): boolean {
+  return FAILED_STATUSES.has(status)
+}
+
+function isNotRunStatus(status: string): boolean {
+  return NOT_RUN_STATUSES.has(status)
+}
+
+function statusClass(status: string): string {
+  if (isPassedStatus(status)) return 'success'
+  if (isFailedStatus(status)) return 'error'
+  if (status === 'running') return 'running'
+  return 'pending'
+}
 
 function normalizeExecutionLog(input: unknown): string[] {
   if (!Array.isArray(input)) return []
@@ -56,16 +80,39 @@ function normalizeExecutionLog(input: unknown): string[] {
 }
 
 function StatusBadge({ status }: { status: string }) {
+  const label = isPassedStatus(status)
+    ? 'Passed'
+    : isFailedStatus(status)
+      ? 'Failed'
+      : isNotRunStatus(status)
+        ? 'Not run'
+        : status
+
   return (
-    <span className={`pw-status-badge pw-status-${status}`}>
-      {status === 'success' ? '✓ Passed' : status === 'error' ? '✗ Failed' : status}
+    <span className={`pw-status-badge pw-status-${statusClass(status)}`}>
+      {label}
     </span>
   )
 }
 
-function formatDuration(ms: number): string {
+function formatDuration(ms: number | null | undefined): string {
+  if (!ms || ms <= 0) return 'Not recorded'
   if (ms < 1000) return `${ms}ms`
   return `${(ms / 1000).toFixed(1)}s`
+}
+
+function executionDurationMs(execution: PlaywrightExecution): number | null {
+  if (Number.isFinite(execution.duration_ms) && execution.duration_ms > 0) {
+    return execution.duration_ms
+  }
+  if (!isNotRunStatus(execution.status) && execution.completed_at && execution.created_at) {
+    const startedAt = new Date(execution.created_at).getTime()
+    const completedAt = new Date(execution.completed_at).getTime()
+    if (Number.isFinite(startedAt) && Number.isFinite(completedAt) && completedAt > startedAt) {
+      return completedAt - startedAt
+    }
+  }
+  return null
 }
 
 function formatDate(dateStr: string): string {
@@ -114,7 +161,10 @@ export function PlaywrightHistory({ onBack }: PlaywrightHistoryProps) {
   }, [fetchExecutions])
 
   const filtered = executions.filter(ex => {
-    const matchesStatus = filterStatus === 'all' || ex.status === filterStatus
+    const matchesStatus =
+      filterStatus === 'all' ||
+      (filterStatus === 'passed' && isPassedStatus(ex.status)) ||
+      (filterStatus === 'failed' && isFailedStatus(ex.status))
     const searchLower = search.toLowerCase()
     const matchesSearch = !search ||
       (ex.persona_name?.toLowerCase().includes(searchLower)) ||
@@ -123,13 +173,22 @@ export function PlaywrightHistory({ onBack }: PlaywrightHistoryProps) {
     return matchesStatus && matchesSearch
   })
 
+  const durations = executions
+    .map(executionDurationMs)
+    .filter((duration): duration is number => duration !== null)
+
+  const passedCount = executions.filter(e => isPassedStatus(e.status)).length
+  const failedCount = executions.filter(e => isFailedStatus(e.status)).length
+  const executedCount = passedCount + failedCount
+
   const stats = {
     total: executions.length,
-    passed: executions.filter(e => e.status === 'success').length,
-    failed: executions.filter(e => e.status === 'error').length,
-    avgDuration: executions.length > 0
-      ? Math.round(executions.reduce((s, e) => s + (e.duration_ms || 0), 0) / executions.length)
+    passed: passedCount,
+    failed: failedCount,
+    avgDuration: durations.length > 0
+      ? Math.round(durations.reduce((s, duration) => s + duration, 0) / durations.length)
       : 0,
+    passRate: executedCount > 0 ? Math.round((passedCount / executedCount) * 100) : 0,
   }
 
   const openModal = (ex: PlaywrightExecution) => {
@@ -173,7 +232,7 @@ export function PlaywrightHistory({ onBack }: PlaywrightHistoryProps) {
         </div>
         <div className="pw-stat">
           <span className="pw-stat-value">
-            {stats.total > 0 ? Math.round((stats.passed / stats.total) * 100) : 0}%
+            {stats.passRate}%
           </span>
           <span className="pw-stat-label">Pass Rate</span>
         </div>
@@ -193,16 +252,18 @@ export function PlaywrightHistory({ onBack }: PlaywrightHistoryProps) {
           onChange={e => setSearch(e.target.value)}
         />
         <div className="pw-filter-tabs">
-          {(['all', 'success', 'error'] as const).map(s => (
+          {(['all', 'passed', 'failed'] as const).map(s => (
             <button
               key={s}
               className={`pw-filter-tab ${filterStatus === s ? 'active' : ''}`}
               onClick={() => setFilterStatus(s)}
             >
-              {s === 'all' ? 'All' : s === 'success' ? '✓ Passed' : '✗ Failed'}
+              {s === 'all' ? 'All' : s === 'passed' ? 'Passed' : 'Failed'}
               <span className="pw-tab-count">
                 {s === 'all' ? executions.length
-                  : executions.filter(e => e.status === s).length}
+                  : s === 'passed'
+                    ? stats.passed
+                    : stats.failed}
               </span>
             </button>
           ))}
@@ -237,8 +298,8 @@ export function PlaywrightHistory({ onBack }: PlaywrightHistoryProps) {
             </thead>
             <tbody>
               {filtered.map(ex => (
-                <>
-                  <tr key={ex.id} className={`pw-row pw-row-${ex.status}`}>
+                <Fragment key={ex.id}>
+                  <tr key={ex.id} className={`pw-row pw-row-${statusClass(ex.status)}`}>
                     <td><StatusBadge status={ex.status} /></td>
                     <td className="pw-cell-persona">
                       <span className="pw-persona-name">{ex.persona_name ?? '—'}</span>
@@ -252,7 +313,9 @@ export function PlaywrightHistory({ onBack }: PlaywrightHistoryProps) {
                     <td>
                       <span className="pw-browser-badge">{ex.browser_name}</span>
                     </td>
-                    <td className="pw-cell-duration">{formatDuration(ex.duration_ms)}</td>
+                    <td className="pw-cell-duration">
+                      {isNotRunStatus(ex.status) ? 'Not run' : formatDuration(executionDurationMs(ex))}
+                    </td>
                     <td className="pw-cell-date">{formatDate(ex.created_at)}</td>
                     <td className="pw-cell-actions">
                       <button
@@ -295,7 +358,7 @@ export function PlaywrightHistory({ onBack }: PlaywrightHistoryProps) {
                       </td>
                     </tr>
                   )}
-                </>
+                </Fragment>
               ))}
             </tbody>
           </table>
@@ -315,6 +378,7 @@ export function PlaywrightHistory({ onBack }: PlaywrightHistoryProps) {
           durationMs={selectedExecution.duration_ms}
           errorMessage={selectedExecution.error_message}
           screenshotBase64={selectedExecution.screenshot_base64}
+          langfuseTraceUrl={selectedExecution.langfuse_trace_url}
           onClose={() => setModalOpen(false)}
           onScriptUpdated={(newScript) => {
             setSelectedExecution((prev) => (prev ? { ...prev, generated_script: newScript } : prev))
@@ -330,6 +394,8 @@ export function PlaywrightHistory({ onBack }: PlaywrightHistoryProps) {
                     generated_script: result.generated_script,
                     status: result.status,
                     execution_log: normalizeExecutionLog(result.execution_log || result.steps_detail || []),
+                    langfuse_trace_id: result.langfuse_trace_id,
+                    langfuse_trace_url: result.langfuse_trace_url,
                     error_message: result.error_message,
                     duration_ms: result.duration_ms,
                     screenshot_base64: result.screenshot_base64,

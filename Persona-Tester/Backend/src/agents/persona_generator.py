@@ -1,4 +1,4 @@
-﻿"""
+"""
 Persona Generator - LLM 2
 Generates realistic personas based on website analysis.
 
@@ -18,6 +18,7 @@ from typing import Dict, Any, List, Tuple
 from copy import deepcopy
 from pathlib import Path
 from dotenv import load_dotenv
+from ..tools.workflow_context import build_workflow_context, select_relevant_pages
 
 # Load environment variables
 env_path = Path(__file__).parent.parent / ".env"
@@ -27,6 +28,15 @@ from langchain_openai import ChatOpenAI
 from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
+from ..observability import (
+    langfuse_flush,
+    langfuse_observation,
+    langfuse_trace_attributes,
+    record_generation_usage,
+    score_current_run,
+    start_run_span,
+)
+
 
 class PersonaGenerator:
     """
@@ -35,6 +45,10 @@ class PersonaGenerator:
     2. Generates multiple personas with different behavioral profiles
     3. Tailors behaviors to the website's specific features and user segments
     """
+
+    _REPEATED_DEFAULT_NAME_SETS = (
+        {"ethan", "liam"},
+    )
 
     def __init__(self, provider: str = "openai", model: str = None, temperature: float = 0.8):
         """
@@ -48,6 +62,40 @@ class PersonaGenerator:
         self.provider = provider
         self.temperature = temperature
         self.llm = self._init_llm(provider, model)
+
+    @staticmethod
+    def _response_content_to_text(content: Any) -> str:
+        """Normalize provider-specific message content into text for JSON parsing."""
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts: List[str] = []
+            for item in content:
+                if isinstance(item, dict):
+                    text = item.get("text") or item.get("content") or ""
+                    if text:
+                        parts.append(str(text))
+                elif item is not None:
+                    parts.append(str(item))
+            return "\n".join(parts)
+        return str(content or "")
+
+    @staticmethod
+    def _preview_llm_text(text: str, limit: int = 500) -> str:
+        compact = " ".join(str(text or "").split())
+        if len(compact) > limit:
+            return compact[:limit] + "..."
+        return compact
+
+    @staticmethod
+    def _allow_deterministic_persona_fallback() -> bool:
+        """Keep local fallback personas opt-in so normal generation remains LLM-authored."""
+        return os.getenv("ALLOW_DETERMINISTIC_PERSONA_FALLBACK", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
 
     def _init_llm(self, provider: str, model: str = None) -> ChatOpenAI:
         """Initialize LLM based on provider."""
@@ -117,9 +165,21 @@ class PersonaGenerator:
 
         domain = website_analysis.get("domain") or website_analysis.get("url", "website")
         llm_ctx = website_analysis.get("llm_context")
+        gherkin_block = self._format_gherkin_context(website_analysis)
+        workflow_context = self._workflow_context(website_analysis)
+        workflow_block = ""
+        if workflow_context:
+            workflow_lines = [str(line).strip() for line in str(workflow_context.get("llm_context") or "").splitlines() if str(line).strip()]
+            if workflow_lines:
+                workflow_block = "## RELEVANT WORKFLOW CONTEXT\n" + "\n".join(workflow_lines[:8])
         if isinstance(llm_ctx, str) and llm_ctx.strip():
             # Cap to keep the overall prompt reasonable.
-            return f"## SITE CONTEXT â€” {domain}\n{llm_ctx.strip()[:4000]}"
+            context = f"## SITE CONTEXT â€” {domain}\n{llm_ctx.strip()[:3000]}"
+            if workflow_block:
+                context = f"{workflow_block}\n\n{context}"
+            if gherkin_block:
+                context = f"{context}\n\n{gherkin_block}"
+            return context
 
         # Fallback: compose from structured fields
         parts = [f"## SITE CONTEXT â€” {domain}"]
@@ -165,7 +225,143 @@ class PersonaGenerator:
         if pains:
             parts.append("- **Known pain points:** " + "; ".join(str(p) for p in pains[:5]))
 
+        if workflow_block:
+            parts.append(workflow_block)
+
+        if gherkin_block:
+            parts.append(gherkin_block)
+
         return "\n".join(parts)
+
+    @staticmethod
+    def _format_gherkin_context(website_analysis: Dict[str, Any]) -> str:
+        """Add a compact business-flow anchor when Gherkin guidance is available."""
+        if not isinstance(website_analysis, dict):
+            return ""
+
+        guidance = str(website_analysis.get("gherkin_guidance") or "").strip()
+        summary = website_analysis.get("gherkin_summary") or {}
+        if not guidance and not isinstance(summary, dict):
+            return ""
+
+        lines = ["## GHERKIN BUSINESS FLOW"]
+        if isinstance(summary, dict):
+            scenario = " ".join(str(summary.get("scenario") or "").split()).strip()
+            if scenario:
+                lines.append(f"- **Scenario:** {scenario}")
+
+            given = [str(item).strip() for item in (summary.get("given") or []) if str(item).strip()]
+            when = [str(item).strip() for item in (summary.get("when") or []) if str(item).strip()]
+            then = [str(item).strip() for item in (summary.get("then") or []) if str(item).strip()]
+
+            if when:
+                lines.append("- **Core actions:** " + "; ".join(when[:4]))
+            if then:
+                lines.append("- **Success outcomes:** " + "; ".join(then[:3]))
+            if given:
+                lines.append("- **Preconditions:** " + "; ".join(given[:2]))
+
+        if guidance:
+            compact = "\n".join(
+                line.strip()
+                for line in guidance.splitlines()[:8]
+                if line.strip()
+            )
+            if compact:
+                lines.append(compact)
+
+        return "\n".join(lines) if len(lines) > 1 else ""
+
+    def _workflow_context(
+        self,
+        website_analysis: Dict[str, Any],
+        objective: str | None = None,
+    ) -> Dict[str, Any]:
+        """Return a compact workflow-specific slice, building one lazily if missing."""
+        if not isinstance(website_analysis, dict):
+            return {}
+        existing = website_analysis.get("workflow_context")
+        if isinstance(existing, dict) and existing.get("grounding_terms"):
+            return existing
+
+        gherkin_summary = website_analysis.get("gherkin_summary") or {}
+        relevant_pages = select_relevant_pages(
+            website_analysis,
+            objective=self._normalize_objective_text(objective or website_analysis.get("objective") or ""),
+            gherkin_summary=gherkin_summary,
+        )
+        built = build_workflow_context(
+            relevant_pages,
+            objective=self._normalize_objective_text(objective or website_analysis.get("objective") or ""),
+            gherkin_summary=gherkin_summary,
+            website_analysis=website_analysis,
+        )
+        if built:
+            website_analysis["workflow_context"] = built
+        return built
+
+    def _workflow_grounding_terms(
+        self,
+        website_analysis: Dict[str, Any],
+        objective: str | None = None,
+        limit: int = 12,
+    ) -> List[str]:
+        workflow_context = self._workflow_context(website_analysis, objective)
+        if not workflow_context:
+            return []
+
+        terms: List[str] = []
+        primary_subject = str(workflow_context.get("primary_subject") or "").lower().strip()
+        for bucket in (
+            "table_names",
+            "create_actions",
+            "selection_actions",
+            "commit_actions",
+            "reference_fields",
+            "navigation_labels",
+            "primary_actions",
+            "dialog_actions",
+            "dialog_fields",
+            "required_fields",
+            "verification_targets",
+            "grounding_terms",
+        ):
+            for value in workflow_context.get(bucket) or []:
+                normalized = " ".join(str(value).strip().split()).lower()
+                if normalized == "scheme manager":
+                    continue
+                if primary_subject == "project" and "funding round" in normalized and any(token in normalized for token in ("create", "save")):
+                    continue
+                if normalized and normalized not in terms:
+                    if primary_subject and primary_subject in normalized:
+                        terms.insert(len([term for term in terms if primary_subject in term]), normalized)
+                    else:
+                        terms.append(normalized)
+                if len(terms) >= limit:
+                    return terms
+        return terms
+
+    def _workflow_subject_label(
+        self,
+        website_analysis: Dict[str, Any],
+        objective: str | None = None,
+    ) -> str:
+        """Infer the core business object for naming and behavior phrasing."""
+        workflow_context = self._workflow_context(website_analysis, objective)
+        keywords = [str(value).lower() for value in (workflow_context.get("keywords") or [])]
+        objective_text = self._normalize_objective_text(objective).lower()
+        combined = " ".join(keywords + [objective_text])
+        if "funding" in combined and "round" in combined and "project" not in combined:
+            return "funding round"
+        if "project" in combined:
+            return "project"
+        if "document" in combined:
+            return "document"
+        if "user" in combined:
+            return "user"
+        if "form" in combined:
+            return "form"
+        return "workflow"
 
     def _format_demographic_constraints(self, demographics_config: Dict[str, Any] | None) -> str:
         """Format demographic constraints for the LLM prompt."""
@@ -356,7 +552,14 @@ class PersonaGenerator:
         repaired.setdefault("patterns_comportement", [])
         repaired.setdefault("exploration_fonctionnalites", [])
         repaired.setdefault("comportements_specifiques", [])
-        repaired.setdefault("motivation_principale", f"Wants to {repaired['objectif']}.")
+        motivation = str(repaired.get("motivation_principale") or "").strip()
+        if not motivation or self._motivation_restates_objective(motivation, shared_objective):
+            repaired["motivation_principale"] = self._default_human_motivation(
+                repaired,
+                website_analysis,
+                shared_objective,
+                index,
+            )
         repaired.setdefault("douleurs", [])
         repaired.setdefault("actions_site_source", "generated")
         repaired["generation_source"] = source
@@ -410,6 +613,112 @@ class PersonaGenerator:
         seed = int(hashlib.md5(seed_text.encode("utf-8")).hexdigest()[:8], 16)
         offset = seed % len(names)
         return names[(offset + max(1, index) - 1) % len(names)]
+
+    def _replace_repeated_default_names(
+        self,
+        personas: List[Dict[str, Any]],
+        website_analysis: Dict[str, Any],
+        shared_objective: str,
+    ) -> List[Dict[str, Any]]:
+        """Avoid provider-default name pairs while preserving LLM-authored behavior."""
+        normalized_names = {
+            str(persona.get("nom") or "").strip().lower()
+            for persona in personas
+            if isinstance(persona, dict)
+        }
+        if not any(default_set.issubset(normalized_names) for default_set in self._REPEATED_DEFAULT_NAME_SETS):
+            return personas
+
+        used: set[str] = set()
+        updated_batch: List[Dict[str, Any]] = []
+        for index, persona in enumerate(personas, 1):
+            if not isinstance(persona, dict):
+                updated_batch.append(persona)
+                continue
+
+            old_name = " ".join(str(persona.get("nom") or "").split()).strip()
+            replacement = self._default_persona_name(index, website_analysis, shared_objective)
+            while replacement.lower() in used or replacement.lower() in normalized_names:
+                replacement = self._default_persona_name(index + len(used) + 1, website_analysis, shared_objective)
+            used.add(replacement.lower())
+
+            updated = deepcopy(persona)
+            if old_name:
+                updated = self._replace_persona_name_text(updated, old_name, replacement)
+            updated["nom"] = replacement
+            updated_batch.append(self._align_persona_name_references(updated))
+
+        print("ℹ️ Replaced repeated provider-default persona names with varied first names.")
+        return updated_batch
+
+    @staticmethod
+    def _replace_persona_name_text(value: Any, old_name: str, new_name: str) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: PersonaGenerator._replace_persona_name_text(item, old_name, new_name)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [PersonaGenerator._replace_persona_name_text(item, old_name, new_name) for item in value]
+        if isinstance(value, str):
+            return re.sub(rf"\b{re.escape(old_name)}\b", new_name, value)
+        return value
+
+    def _motivation_restates_objective(self, motivation: str, objective: str | None) -> bool:
+        """Detect placeholder motivations that merely repeat the requested task."""
+        value = self._normalize_objective_text(motivation).lower()
+        objective_value = self._normalize_objective_text(objective).lower()
+        if not value:
+            return True
+
+        generic_markers = (
+            "successfully complete this objective",
+            "complete this objective",
+            "complete the objective",
+            "complete the task",
+            "finish this task",
+            "pursuing the objective",
+            "achieve the objective",
+        )
+        if any(marker in value for marker in generic_markers):
+            return True
+        if objective_value and objective_value in value and len(value.split()) <= len(objective_value.split()) + 8:
+            return True
+        return False
+
+    def _default_human_motivation(
+        self,
+        persona: Dict[str, Any],
+        website_analysis: Dict[str, Any],
+        objective: str | None,
+        index: int,
+    ) -> str:
+        """Create a non-script motivation when the LLM returns a placeholder."""
+        subject = self._workflow_subject_label(website_analysis, objective).lower()
+        workflow_context = self._workflow_context(website_analysis, objective)
+        reference_fields = [
+            str(value).strip()
+            for value in (workflow_context.get("reference_fields") or [])
+            if str(value).strip()
+        ] if isinstance(workflow_context, dict) else []
+        reference_hint = reference_fields[0] if reference_fields else "the required context"
+
+        speed = str(persona.get("vitesse_navigation") or "").strip().lower()
+        style = str(persona.get("style_navigation") or "").strip().lower()
+        if "prudent" in style or speed in {"lente", "lent", "slow"}:
+            return (
+                f"Wants the {subject} setup to be accurate enough that reviewers do not send it back "
+                f"because {reference_hint} or required details were missed."
+            )
+        if "impulsif" in style or speed in {"rapide", "fast"}:
+            return (
+                f"Needs to move the {subject} setup forward quickly while keeping the minimum required "
+                f"context, especially {reference_hint}, intact."
+            )
+        return (
+            f"Wants a clean {subject} handoff where the saved record is easy to recognise, check, "
+            "and continue from later."
+        )
 
     @staticmethod
     def _looks_like_persona_label(name: str, persona_title_seed: str = "") -> bool:
@@ -522,14 +831,66 @@ class PersonaGenerator:
     ) -> List[str]:
         """Return concrete observed controls that can anchor persona behavior."""
         phrases: List[str] = []
+        workflow_terms = self._workflow_grounding_terms(website_analysis, objective, limit=limit)
+        for term in workflow_terms:
+            compact = " ".join(self._humanized_control_cue(str(term)).strip().split()).lower()
+            if compact and compact not in phrases:
+                phrases.append(compact)
+            if len(phrases) >= limit:
+                return phrases
         for term in self._objective_relevant_terms(website_analysis, objective):
-            compact = " ".join(str(term).strip().split()).lower()
+            compact = " ".join(self._humanized_control_cue(str(term)).strip().split()).lower()
             if not compact or compact in phrases:
                 continue
             phrases.append(compact)
             if len(phrases) >= limit:
                 break
         return phrases
+
+    def _preferred_start_navigation_label(
+        self,
+        website_analysis: Dict[str, Any],
+        objective: str | None = None,
+    ) -> str:
+        """Infer the first business navigation target from Gherkin/navigation evidence."""
+        workflow_context = self._workflow_context(website_analysis, objective or website_analysis.get("test_objective"))
+        if not isinstance(workflow_context, dict):
+            return ""
+
+        navigation_labels = [
+            " ".join(str(value).split()).strip()
+            for value in (workflow_context.get("navigation_labels") or [])
+            if str(value).strip()
+        ]
+        gherkin_actions = [
+            " ".join(str(value).split()).strip()
+            for value in (workflow_context.get("gherkin_actions") or [])
+            if str(value).strip()
+        ]
+
+        ignored_labels = {"save", "submit", "cancel", "close", "back"}
+        for action in gherkin_actions:
+            quoted_labels = re.findall(r'"([^"]+)"', action)
+            for label in quoted_labels:
+                compact = " ".join(label.split()).strip()
+                if compact and compact.lower().strip("+ ") not in ignored_labels:
+                    return compact
+
+            action_lower = action.lower()
+            for label in navigation_labels:
+                if label.lower() in action_lower and label.lower().strip("+ ") not in ignored_labels:
+                    return label
+
+            click_match = re.search(
+                r"\bclick(?:\s+on)?\s+([A-Z][A-Za-z0-9 +_-]{2,40}?)(?:\s+in|\s+from|\s+button|\s+action|$)",
+                action,
+            )
+            if click_match:
+                compact = " ".join(click_match.group(1).split()).strip()
+                if compact and compact.lower().strip("+ ") not in ignored_labels:
+                    return compact
+
+        return navigation_labels[0] if navigation_labels else ""
 
     def _grounding_evidence_candidates(
         self,
@@ -554,12 +915,19 @@ class PersonaGenerator:
         if isinstance(journey, dict):
             journey_steps = _clean_list(journey.get("key_steps"), 4)
 
+        workflow_context = self._workflow_context(website_analysis, objective)
+        gherkin_actions = _clean_list(workflow_context.get("gherkin_actions"), 6)
+        workflow_actions = _clean_list(workflow_context.get("primary_actions"), 6)
+        workflow_fields = _clean_list(workflow_context.get("required_fields"), 6)
+        workflow_targets = _clean_list(workflow_context.get("verification_targets"), 4)
+        workflow_evidence = _clean_list(workflow_context.get("evidence_lines"), 6)
+
         return {
-            "features": _clean_list(website_analysis.get("key_features"), 4),
-            "actions": _clean_list(website_analysis.get("user_actions"), 4),
-            "forms": _clean_list(website_analysis.get("forms_and_inputs"), 4),
+            "features": workflow_targets or _clean_list(website_analysis.get("key_features"), 4),
+            "actions": gherkin_actions or workflow_actions or _clean_list(website_analysis.get("user_actions"), 4),
+            "forms": workflow_fields or _clean_list(website_analysis.get("forms_and_inputs"), 4),
             "pain_points": _clean_list(website_analysis.get("user_pain_points"), 4),
-            "journey_steps": journey_steps,
+            "journey_steps": workflow_evidence or journey_steps,
             "controls": self._grounding_control_phrases(website_analysis, objective),
         }
 
@@ -927,6 +1295,16 @@ class PersonaGenerator:
         updated = value
         for pattern, replacement in replacements:
             updated = re.sub(pattern, replacement, updated, flags=re.IGNORECASE)
+        if target_language == "french":
+            updated = re.sub(r"\bfilter context\b", "contexte du champ", updated, flags=re.IGNORECASE)
+        else:
+            updated = re.sub(r"\bfilter context\b", "field context", updated, flags=re.IGNORECASE)
+            updated = re.sub(
+                r"\buses ([a-z][a-z0-9 *-]{2,40}) field context as\b",
+                r"uses the \1 field as",
+                updated,
+                flags=re.IGNORECASE,
+            )
         updated = re.sub(r"\s+", " ", updated).strip()
         return updated
 
@@ -944,8 +1322,28 @@ class PersonaGenerator:
 
         objective_lower = str(objective or "").lower()
         relevant_evidence = self._objective_relevant_evidence_text(website_analysis, objective)
+        workflow_context = self._workflow_context(website_analysis, objective)
+        primary_subject = str(workflow_context.get("primary_subject") or "").lower().strip() if isinstance(workflow_context, dict) else ""
+        reference_fields = [str(item).strip() for item in (workflow_context.get("reference_fields") or [])] if isinstance(workflow_context, dict) else []
 
-        if "create" in objective_lower and "form" in objective_lower:
+        if primary_subject == "project":
+            value = re.sub(r"\bcreate funding round\b", "link the active funding round", value, flags=re.IGNORECASE)
+            value = re.sub(r"\bsave funding round\b", "save the project", value, flags=re.IGNORECASE)
+            value = re.sub(r"\bfunding round status\b", "the visible linked funding-round state", value, flags=re.IGNORECASE)
+            if "funding round" in value.lower() and reference_fields:
+                preferred_reference = next((label for label in reference_fields if "funding round" in label.lower()), reference_fields[0])
+                value = re.sub(r"\bfunding rounds?\b", preferred_reference, value, flags=re.IGNORECASE)
+
+        # Only apply form-builder-specific rewrites when the site is actually a form builder.
+        # Checking objective for "create"+"form" alone is too broad — e.g. "create a support form"
+        # on an e-commerce site would wrongly block "draft", "status", "project", etc.
+        _form_builder_markers = [
+            "form builder", "form designer", "field type", "text input",
+            "paragraph input", "form step", "publish form", "add field",
+        ]
+        _is_form_builder = any(m in relevant_evidence for m in _form_builder_markers)
+
+        if "create" in objective_lower and "form" in objective_lower and _is_form_builder:
             disallowed = {
                 "draft": "the visible state",
                 "active": "the visible state",
@@ -1070,6 +1468,39 @@ class PersonaGenerator:
         text = re.sub(r"https?://\S+", "le site" if target_language == "french" else "the website", text)
         text = self._grounded_ui_phrase(text, website_analysis)
 
+        objective = website_analysis.get("test_objective") or website_analysis.get("objective") or ""
+        workflow_context = self._workflow_context(website_analysis, objective)
+        preferred_nav = self._preferred_start_navigation_label(website_analysis, objective)
+        reference_fields = [
+            str(value).strip().lower()
+            for value in (workflow_context.get("reference_fields") or [])
+            if str(value).strip()
+        ] if isinstance(workflow_context, dict) else []
+        precondition_terms: List[str] = []
+        if isinstance(workflow_context, dict):
+            for precondition in workflow_context.get("gherkin_preconditions") or []:
+                precondition_text = str(precondition or "").strip().lower()
+                match = re.search(
+                    r"\b(?:a|an|the)\s+([a-z][a-z0-9 -]{2,50}?)(?:\s+has|\s+is|\s+exists|\s+was|\s+were|$)",
+                    precondition_text,
+                )
+                if match:
+                    term = " ".join(match.group(1).split()).strip()
+                    if term:
+                        precondition_terms.append(term)
+        lower_text = text.lower()
+        if (
+            preferred_nav
+            and "navigat" in lower_text
+            and preferred_nav.lower() not in lower_text
+            and any(reference_term and reference_term in lower_text for reference_term in reference_fields + precondition_terms)
+        ):
+            return (
+                f"Naviguer vers {preferred_nav}."
+                if target_language == "french"
+                else f"Navigate to {preferred_nav}."
+            )
+
         if target_language == "french":
             replacements = [
                 (r"^open the website$", "Ouvrir la page d'accueil du site."),
@@ -1116,6 +1547,35 @@ class PersonaGenerator:
             text += "."
         return text
 
+    @staticmethod
+    def _clean_scraped_artifacts(text: str) -> str:
+        """Remove crawler and encoding artifacts that should not leak into persona copy."""
+        value = str(text or "")
+        value = re.sub(r"\bm\s*\$\s*r\b", "M&R", value, flags=re.IGNORECASE)
+        value = re.sub(r"\bm\s*&\s*r\b", "M&R", value, flags=re.IGNORECASE)
+        value = re.sub(r"\s+", " ", value).strip()
+        return value
+
+    @classmethod
+    def _humanized_control_cue(cls, text: str) -> str:
+        """Turn raw UI-control labels into persona-safe behavioral cues."""
+        value = cls._clean_scraped_artifacts(text)
+        value = re.sub(r"\bfilter\s+field\b", "cue", value, flags=re.IGNORECASE)
+        value = re.sub(r"\b(field|textbox|combobox|dropdown|button|sidebar)\b", "cue", value, flags=re.IGNORECASE)
+        value = re.sub(r"\bsearch\s+all\s+columns\b", "search context", value, flags=re.IGNORECASE)
+        value = re.sub(r"\bsort\s+ascending\b|\bpin\s+column\b", "table context", value, flags=re.IGNORECASE)
+        if re.fullmatch(r"projects?", value, flags=re.IGNORECASE):
+            value = "project context"
+        elif re.fullmatch(r"funding rounds?", value, flags=re.IGNORECASE):
+            value = "funding-round context"
+        elif re.fullmatch(r"forms?", value, flags=re.IGNORECASE):
+            value = "form context"
+        elif re.fullmatch(r"users?", value, flags=re.IGNORECASE):
+            value = "user-management context"
+        value = re.sub(r"\bcue\s+cue\b", "cue", value, flags=re.IGNORECASE)
+        value = re.sub(r"\s+", " ", value).strip(" .,:;")
+        return value or "visible workflow cues"
+
     def _sanitize_persona_content(
         self,
         persona: Dict[str, Any],
@@ -1133,18 +1593,27 @@ class PersonaGenerator:
             value = cleaned.get(key)
             if value:
                 cleaned[key] = self._rewrite_objective_mismatch_text(
-                    self._rewrite_unsupported_text(str(value), target_language=target_language),
+                    self._rewrite_unsupported_text(self._clean_scraped_artifacts(str(value)), target_language=target_language),
                     website_analysis,
                     objective,
                     target_language=target_language,
                 )
+
+        motivation = str(cleaned.get("motivation_principale") or "").strip()
+        if self._motivation_restates_objective(motivation, objective):
+            cleaned["motivation_principale"] = self._default_human_motivation(
+                cleaned,
+                website_analysis,
+                objective,
+                int(cleaned.get("index") or 1),
+            )
 
         behavioral_profile = cleaned.get("behavioral_profile") or {}
         if isinstance(behavioral_profile, dict):
             for key, value in list(behavioral_profile.items()):
                 if value:
                     behavioral_profile[key] = self._rewrite_objective_mismatch_text(
-                        self._rewrite_unsupported_text(str(value), target_language=target_language),
+                        self._rewrite_unsupported_text(self._clean_scraped_artifacts(str(value)), target_language=target_language),
                         website_analysis,
                         objective,
                         target_language=target_language,
@@ -1157,7 +1626,7 @@ class PersonaGenerator:
                 normalized = [
                     self._rewrite_behavior_item(
                         self._rewrite_objective_mismatch_text(
-                            self._rewrite_unsupported_text(value, target_language=target_language),
+                            self._rewrite_unsupported_text(self._humanized_control_cue(value), target_language=target_language),
                             website_analysis,
                             objective,
                             target_language=target_language,
@@ -1178,7 +1647,7 @@ class PersonaGenerator:
                     normalized_values = [
                         self._rewrite_action_step(
                             self._rewrite_objective_mismatch_text(
-                                self._rewrite_unsupported_text(value, target_language=target_language),
+                                self._rewrite_unsupported_text(self._clean_scraped_artifacts(value), target_language=target_language),
                                 website_analysis,
                                 objective,
                                 target_language=target_language,
@@ -1192,7 +1661,7 @@ class PersonaGenerator:
                 else:
                     normalized_values = [
                         self._rewrite_objective_mismatch_text(
-                            self._rewrite_unsupported_text(str(value), target_language=target_language),
+                            self._rewrite_unsupported_text(self._clean_scraped_artifacts(str(value)), target_language=target_language),
                             website_analysis,
                             objective,
                             target_language=target_language,
@@ -1475,6 +1944,31 @@ class PersonaGenerator:
         text = re.sub(r'([}\]"])\s*(?=\[)', r"\1, ", text)
         return text.strip()
 
+    def _persona_json_contract(self, num_personas: int) -> str:
+        """Return the minimum schema the LLM must satisfy for persona batches."""
+        return f"""
+Return exactly {num_personas} objects in one JSON array. Each object must include:
+- "nom": distinct natural first name
+- "objectif": exact shared objective
+- "persona_title": distinct user profile title
+- "persona_type": same or similar to persona_title
+- "description": short grounded behavioral summary
+- "general_description": one paragraph
+- "behavioral_profile": object with summary, navigation_pattern, decision_style, exploration_depth, friction_tolerance, attention_style, exit_behavior, risk_appetite, patience_pattern, quitting_rule, detail_focus, confidence_threshold
+- "device": "desktop" or "mobile"
+- "vitesse_navigation": "lente", "moyenne", or "rapide"
+- "style_navigation": "prudent", "direct", "verification-first", or "impulsif"
+- "patience_attente_sec": integer
+- "tolerance_erreurs": "faible", "normale", or "haute"
+- "actions_site": array of 3-5 grounded actions
+- "patterns_comportement": array of 2-4 human behavior patterns
+- "exploration_fonctionnalites": array of 2-5 observed site areas or cues
+- "comportements_specifiques": array of 3 concrete habits
+- "motivation_principale": human motivation
+- "douleurs": array of 2-4 frustrations
+The first character of the response must be "[" and the last character must be "]".
+"""
+
     def _repair_persona_batch_with_llm(self, raw_response: str, system_instruction: str) -> List[Dict[str, Any]]:
         """Ask the model to repair malformed JSON without regenerating the semantic content."""
         repair_prompt = f"""
@@ -1501,7 +1995,7 @@ Malformed response:
                 HumanMessage(content=repair_prompt),
             ]
         )
-        repaired_content = self._repair_json_like_text(repair_response.content)
+        repaired_content = self._repair_json_like_text(self._response_content_to_text(repair_response.content))
         return self._extract_json_array(repaired_content)
 
     @staticmethod
@@ -1509,7 +2003,7 @@ Malformed response:
         """Return True for quality issues we can tolerate in the final rescue pass."""
         issue_lower = issue.lower()
         return (
-            "sounds too script-like" in issue_lower
+            "not behaviorally distinct enough" in issue_lower
         )
 
     def _context_evidence_terms(self, website_analysis: Dict[str, Any]) -> List[str]:
@@ -1570,6 +2064,12 @@ Malformed response:
         """Detect behaviors that appear invented rather than grounded in analyzed context."""
         text = " ".join(self._persona_text_parts(persona)).lower()
         evidence_terms = self._context_evidence_terms(website_analysis)
+        workflow_context = self._workflow_context(website_analysis, persona.get("objectif"))
+        workflow_text = " ".join(
+            str(item).lower()
+            for bucket in ("grounding_terms", "reference_fields", "required_fields", "verification_targets")
+            for item in ((workflow_context.get(bucket) or []) if isinstance(workflow_context, dict) else [])
+        )
 
         suspicious_phrases = [
             "voice search",
@@ -1597,8 +2097,6 @@ Malformed response:
             "project filters",
             "project type",
             "draft",
-            "active",
-            "archived",
             "project status",
             "status tracking",
             "status label",
@@ -1638,6 +2136,8 @@ Malformed response:
 
         for phrase in suspicious_phrases:
             if phrase in text and not any(phrase in evidence for evidence in evidence_terms):
+                if phrase in {"project status", "status label", "status labels"} and phrase in workflow_text:
+                    continue
                 if phrase == "designer" and any(
                     hint in text or any(hint in evidence for evidence in evidence_terms)
                     for hint in ["form builder", "form editor", "form-building workspace", "builder workspace"]
@@ -1854,10 +2354,13 @@ Malformed response:
         shared_dimensions = left_dimensions & right_dimensions
         narrow_dimension_set = bool(shared_dimensions) and len(shared_dimensions) >= min(len(left_dimensions), len(right_dimensions), 3)
 
+        # Same-objective batches share domain vocabulary by design; use a looser lexical
+        # threshold so behavioral differences (speed, style, risk-tolerance) still count.
+        lexical_threshold = 0.62 if same_objective else 0.48
         return same_objective and (
-            (same_device and overlap >= 0.48)
-            or behavior_overlap >= 0.62
-            or (same_device and behavior_overlap >= 0.5 and narrow_dimension_set)
+            (same_device and overlap >= lexical_threshold)
+            or behavior_overlap >= 0.72
+            or (same_device and behavior_overlap >= 0.6 and narrow_dimension_set)
         )
 
     def _persona_similarity_ratio(self, left: Dict[str, Any], right: Dict[str, Any]) -> float:
@@ -2004,8 +2507,9 @@ Malformed response:
             task_fit = self._score_persona_task_fit(persona, shared_objective)
             grounding = self._score_persona_grounding(persona, website_analysis)
             uniqueness = self._score_persona_uniqueness(persona, personas)
+            script_like_hits = self._script_like_behavior_hits(persona)
             scores = {
-                "realism": realism,
+                "realism": self._clamp_score(realism - (20 if script_like_hits else 0)),
                 "task_fit": task_fit,
                 "grounding": grounding,
                 "uniqueness": uniqueness,
@@ -2019,6 +2523,7 @@ Malformed response:
                 and task_fit >= 65
                 and grounding >= 60
                 and uniqueness >= 50
+                and not script_like_hits
             )
         return personas
 
@@ -2071,6 +2576,12 @@ Malformed response:
             if not persona.get("actions_site"):
                 issues.append(f"Persona {idx} is missing site actions.")
 
+            if self._motivation_restates_objective(
+                str(persona.get("motivation_principale") or ""),
+                shared_objective,
+            ):
+                issues.append(f"Persona {idx} has a generic motivation.")
+
             if not self._has_site_grounding(persona, website_analysis):
                 issues.append(f"Persona {idx} is not grounded enough in site-specific context.")
 
@@ -2122,6 +2633,17 @@ Malformed response:
                 issues.append("No personas have device specifications.")
             elif len(devices) == 1:
                 issues.append("All personas use the same device; diversify if the site supports it.")
+
+        if len(personas) == 2:
+            speeds = {str(persona.get("vitesse_navigation") or "").strip().lower() for persona in personas}
+            styles = {str(persona.get("style_navigation") or "").strip().lower() for persona in personas}
+            patience_values = {str(persona.get("patience_attente_sec") or "").strip().lower() for persona in personas}
+            if len(speeds - {""}) < 2:
+                issues.append("Two-persona batch uses the same navigation speed; make one slower/verifying and one faster/direct.")
+            if len(styles - {""}) < 2:
+                issues.append("Two-persona batch uses the same navigation style; make the operating styles visibly different.")
+            if len(patience_values - {""}) < 2:
+                issues.append("Two-persona batch uses the same patience value; give each persona a different wait tolerance.")
 
         for left_index in range(len(personas)):
             for right_index in range(left_index + 1, len(personas)):
@@ -2186,18 +2708,31 @@ Current personas to revise:
 {personas_json}
 """
 
-        response = self.llm.invoke(
-            [
-                SystemMessage(
-                    content="You are a strict UX persona editor. Rewrite low-quality persona batches into grounded, distinct, realistic personas. Return JSON array only."
-                ),
-                HumanMessage(content=refine_prompt),
-            ]
+        return self._invoke_persona_batch(
+            refine_prompt,
+            "You are a strict UX persona editor. Rewrite low-quality persona batches into grounded, distinct, realistic personas. Return JSON array only.",
         )
-        return self._extract_json_array(response.content)
 
     def _format_evidence_catalog(self, website_analysis: Dict[str, Any]) -> str:
         """Summarize the strongest grounded evidence for the persona prompt."""
+        workflow_context = self._workflow_context(website_analysis)
+        if isinstance(workflow_context, dict):
+            lines: List[str] = []
+            if workflow_context.get("gherkin_actions"):
+                lines.append("- **Business actions:** " + "; ".join(str(v).strip() for v in workflow_context["gherkin_actions"][:5] if str(v).strip()))
+            if workflow_context.get("gherkin_outcomes"):
+                lines.append("- **Business outcomes:** " + "; ".join(str(v).strip() for v in workflow_context["gherkin_outcomes"][:4] if str(v).strip()))
+            if workflow_context.get("navigation_labels"):
+                lines.append("- **Relevant navigation:** " + "; ".join(str(v).strip() for v in workflow_context["navigation_labels"][:6] if str(v).strip()))
+            if workflow_context.get("primary_actions"):
+                lines.append("- **Relevant actions:** " + "; ".join(str(v).strip() for v in workflow_context["primary_actions"][:8] if str(v).strip()))
+            if workflow_context.get("required_fields"):
+                lines.append("- **Relevant fields:** " + "; ".join(str(v).strip() for v in workflow_context["required_fields"][:8] if str(v).strip()))
+            if workflow_context.get("verification_targets"):
+                lines.append("- **Verification cues:** " + "; ".join(str(v).strip() for v in workflow_context["verification_targets"][:6] if str(v).strip()))
+            if lines:
+                return "\n".join(lines)
+
         lines: List[str] = []
 
         for label, key, limit in [
@@ -2246,6 +2781,33 @@ Current personas to revise:
 
     def _format_observed_controls_catalog(self, website_analysis: Dict[str, Any]) -> str:
         """Summarize concrete buttons, links, and fields observed in crawled evidence."""
+        workflow_context = self._workflow_context(website_analysis)
+        if isinstance(workflow_context, dict):
+            lines: List[str] = []
+            seen = set()
+
+            def add(kind: str, label: str) -> None:
+                normalized = " ".join(str(label).split())
+                if not normalized:
+                    return
+                line = f"- **{kind}**: {normalized}"
+                key = line.lower()
+                if key not in seen:
+                    seen.add(key)
+                    lines.append(line)
+
+            for label in workflow_context.get("navigation_labels") or []:
+                add("navigation", label)
+            for label in workflow_context.get("primary_actions") or []:
+                add("action", label)
+            for label in workflow_context.get("dialog_fields") or []:
+                add("field", label)
+            for label in workflow_context.get("verification_targets") or []:
+                add("verification", label)
+
+            if lines:
+                return "\n".join(lines[:20])
+
         lines: List[str] = []
         seen = set()
 
@@ -2288,6 +2850,16 @@ Current personas to revise:
         objective: str | None = None,
     ) -> str:
         """Focus grounding checks on evidence that is relevant to the current objective."""
+        workflow_context = self._workflow_context(website_analysis, objective)
+        if workflow_context:
+            parts: List[str] = []
+            parts.extend(str(line) for line in (workflow_context.get("evidence_lines") or []) if str(line).strip())
+            parts.extend(str(line) for line in (workflow_context.get("primary_actions") or []) if str(line).strip())
+            parts.extend(str(line) for line in (workflow_context.get("required_fields") or []) if str(line).strip())
+            parts.extend(str(line) for line in (workflow_context.get("verification_targets") or []) if str(line).strip())
+            if parts:
+                return "\n".join(parts).lower()
+
         objective_lower = str(objective or "").lower()
         pages = website_analysis.get("pages_crawled") or []
         parts: List[str] = []
@@ -2324,6 +2896,10 @@ Current personas to revise:
         objective: str | None = None,
     ) -> List[str]:
         """Extract grounded terms from evidence relevant to the current objective."""
+        workflow_terms = self._workflow_grounding_terms(website_analysis, objective, limit=14)
+        if workflow_terms:
+            return workflow_terms
+
         text = self._objective_relevant_evidence_text(website_analysis, objective)
         terms: List[str] = []
 
@@ -2334,15 +2910,21 @@ Current personas to revise:
                 terms.append(normalized)
 
         for phrase in [
-            "create form",
-            "publish form",
-            "form name",
-            "description",
-            "form type",
-            "text input",
-            "paragraph input",
-            "form step",
-            "form section",
+            "create project",
+            "create funding round",
+            "create user",
+            "upload document",
+            "projects",
+            "project",
+            "funding rounds",
+            "funding round",
+            "users",
+            "documents",
+            "save",
+            "confirm",
+            "organisation",
+            "application type",
+            "form",
             "forms",
             "builder",
         ]:
@@ -2406,17 +2988,18 @@ Current personas to revise:
                 f"{issues_block}\n"
             )
 
-        prompt_examples = """
+        subject_label = self._workflow_subject_label(website_analysis, shared_objective).title()
+        prompt_examples = f"""
 Good phrasing examples:
 - "Looks for confirmation cues before committing to edits."
 - "Avoids deep navigation unless the current path clearly supports the task."
-- "Uses the visible form-building cues to stay in the right workflow."
+- "Uses the visible {subject_label.lower()} workflow cues to stay in the right workflow."
 - "Treats ambiguous required details as a risk because fixing the wrong setup would create follow-up work."
 
 Good title examples:
-- "Methodical Form Setup Lead"
-- "Deadline-Driven Form Builder"
-- "Completion-Focused Form Coordinator"
+- "Methodical {subject_label} Planner"
+- "Deadline-Driven {subject_label} Operator"
+- "Completion-Focused {subject_label} Coordinator"
 """
         if "create" in shared_objective.lower() and "form" in shared_objective.lower():
             prompt_examples = """
@@ -2441,6 +3024,8 @@ Shared objective for every persona:
 Non-negotiable rules:
 - Every persona MUST keep `objectif` exactly equal to "{shared_objective}".
 - Every persona MUST be grounded in the site evidence below.
+- If the site context includes Gherkin business actions, `actions_site` MUST reflect those business actions in order. Do not replace a Gherkin Projects flow with Forms, Funding Round creation, Form Builder, or any adjacent workflow.
+- Treat Gherkin GIVEN lines as preconditions, not user actions. For example, an already-active funding round should be linked to, not created again.
 - Do not invent site capabilities, behaviors, tools, or workflows that are not supported by the evidence.
 - Treat the observed controls catalog as the strongest source of truth for what the site actually exposes.
 - If a behavior depends on a status, project association, preview mode, drag-and-drop, archive state, or linked-record workflow, that behavior is only allowed when the evidence clearly shows it.
@@ -2448,23 +3033,30 @@ Non-negotiable rules:
 - Do not fall back to canned archetypes like "impulsive user", "careful user", "generic explorer", or close paraphrases.
 - Personas must differ in decision style, attention focus, confidence threshold, quitting rule, friction response, route preference, trust signals, and error-recovery style.
 - Across the batch, each persona must represent a clearly different operating style, not just a renamed variation of the same cautious workflow.
+- For a two-persona batch, deliberately create one verification-heavy persona and one speed-oriented persona, with different patience, confidence threshold, review behavior, and response to unclear fields.
+- In a two-persona batch, do not give both personas the same `patience_attente_sec`, `vitesse_navigation`, or `style_navigation`.
 - If device preference is included, it must feel plausible for the site and should not be the only differentiator.
 - `actions_site`, `exploration_fonctionnalites`, `comportements_specifiques`, and `douleurs` must all be concrete and specific.
 - `comportements_specifiques` should mention interaction habits or reactions tied to real site elements or flows.
 - Write behaviors as interpreted human tendencies, not literal click-by-click scripts.
 - Prefer wording like "uses status cues to reduce uncertainty" over wording like "clicks the 'Status' filter field".
+- In `patterns_comportement` and `comportements_specifiques`, avoid raw UI-control nouns such as "field", "filter field", "dropdown", "button", and "sidebar"; convert them to "cues", "context", "required details", or "completion evidence".
+- Do not start behavior traits with literal QA verbs like "clicks", "opens", "selects", or "checks the field"; describe why the person trusts, hesitates, scans, commits, or recovers.
 - You may mention real labels, pages, filters, or sections from the site, but translate them into decision behavior, scanning habits, trust signals, or frustration patterns.
 - If the observed controls only show creation fields like form name, form type, publish, and component choices, keep personas centered on those visible controls rather than inventing hidden status or project-link mechanics.
 - Do not confuse page cues with the persona itself. "Looks for 'Active' status" is only acceptable if it is framed as a broader risk-reduction habit, not as a standalone UI step.
 - Do not use single UI labels like "Active", "Access Denied", "Create Form", or "dark mode" as the main differentiator between personas.
 - `actions_site` can remain concrete, but `patterns_comportement` and `comportements_specifiques` should feel like persona traits, not QA test steps.
+- `actions_site` describes likely persona site actions, not the final executable scenario. Keep it short and avoid turning it into a full Gherkin or QA script.
 - `motivation_principale` must sound like a human reason, not a restatement of the objective.
 - `motivation_principale` must describe stakes, pressure, concern, or desired outcome in human terms, not just "I need to complete the task quickly."
 - `nom` must be a natural human first name, distinct across the batch, and consistent with the rest of that persona's text.
 - Do not reuse placeholder-style first names across personas in the same batch, and avoid defaulting to the same common pair from previous attempts.
+- Do not use the pair Ethan/Liam for a two-persona batch. Choose fresh first names that fit the generated profiles.
 - `persona_title` and `persona_type` should sound like grounded product-user profiles, ideally 2-5 words, and should not be built from a single personality adjective.
 - `persona_title` and `persona_type` should not sound like machine-built compounds such as "Filter-Driven Form Finder" or "Context-Validating Form Manager" unless the site context makes that exact phrasing feel natural.
 - Titles should sound like natural teammate shorthand for a real user profile, not like generated taxonomy labels.
+- If the business flow says to use a referenced record, treat that record as context to select or link. Do not make its page the starting workflow unless the user action explicitly says to navigate there first.
 - Use one consistent language across each persona.
 - Write every persona entirely in {target_language}. Do not mix English and French within a persona.
 
@@ -2511,6 +3103,10 @@ Schema:
       "confidence_threshold": "What they need before feeling ready to continue."
     }},
     "device": "mobile or desktop",
+    "vitesse_navigation": "lente, moyenne, or rapide",
+    "style_navigation": "prudent, direct, verification-first, or impulsif",
+    "patience_attente_sec": 8,
+    "tolerance_erreurs": "faible, normale, or haute",
     "actions_site": ["3-5 concrete site actions in likely order"],
     "patterns_comportement": ["2-4 interpreted behavior patterns, not literal UI clicks"],
     "exploration_fonctionnalites": ["2-4 concrete features, pages, or flows they would inspect"],
@@ -2541,13 +3137,30 @@ Return valid JSON array only.
 
     def _invoke_persona_batch(self, prompt: str, system_instruction: str) -> List[Dict[str, Any]]:
         """Invoke the model and parse a JSON persona batch."""
-        response = self.llm.invoke(
-            [
-                SystemMessage(content=system_instruction),
-                HumanMessage(content=prompt),
-            ]
-        )
-        raw_content = response.content
+        with langfuse_observation(
+            "persona_generator.invoke_batch",
+            as_type="generation",
+            model=getattr(self.llm, "model_name", None) or self.provider,
+            input={
+                "system_chars": len(system_instruction),
+                "prompt_chars": len(prompt),
+            },
+            metadata={"provider": self.provider},
+        ) as gen_obs:
+            response = self.llm.invoke(
+                [
+                    SystemMessage(content=system_instruction),
+                    HumanMessage(content=prompt),
+                ]
+            )
+            raw_content = self._response_content_to_text(response.content)
+            record_generation_usage(
+                gen_obs,
+                response,
+                provider=self.provider,
+                model=getattr(self.llm, "model_name", None) or "",
+                output=self._preview_llm_text(raw_content),
+            )
 
         try:
             return self._extract_json_array(raw_content)
@@ -2555,11 +3168,16 @@ Return valid JSON array only.
             repaired_text = self._repair_json_like_text(str(raw_content))
             try:
                 return self._extract_json_array(repaired_text)
-            except ValueError:
+            except ValueError as repair_error:
                 try:
                     return self._repair_persona_batch_with_llm(str(raw_content), system_instruction)
-                except ValueError:
-                    raise first_error
+                except ValueError as llm_repair_error:
+                    preview = self._preview_llm_text(raw_content)
+                    raise ValueError(
+                        f"{first_error}. JSON repair failed: {repair_error}. "
+                        f"LLM repair failed: {llm_repair_error}. "
+                        f"Raw LLM response preview: {preview or '<empty>'}"
+                    ) from llm_repair_error
 
     def _polish_personas_with_llm(
         self,
@@ -2569,6 +3187,8 @@ Return valid JSON array only.
     ) -> List[Dict[str, Any]]:
         """Polish titles and behavior phrasing without changing the grounded substance."""
         if not personas:
+            return personas
+        if self.provider == "groq" or os.getenv("SKIP_PERSONA_POLISH", "").strip().lower() in {"1", "true", "yes", "on"}:
             return personas
 
         site_context_block = self._format_site_context(website_analysis)
@@ -2695,6 +3315,10 @@ Return JSON array only.
         for issue in issues:
             print(f"   - {issue}")
 
+        if all(self._is_soft_quality_issue(issue) for issue in issues):
+            print("   Remaining persona issues are soft warnings; keeping the LLM-authored batch.")
+            return personas
+
         repair_prompt = self._build_persona_prompt(
             website_analysis=website_analysis,
             shared_objective=shared_objective,
@@ -2743,6 +3367,9 @@ Return JSON array only.
         print("Warning: refined batch still weak; asking the LLM to regenerate from scratch.")
         for issue in remaining_issues:
             print(f"   - {issue}")
+        if all(self._is_soft_quality_issue(issue) for issue in remaining_issues):
+            print("   Remaining refined issues are soft warnings; keeping the refined LLM-authored batch.")
+            return personas
 
         rescue_prompt = self._build_persona_prompt(
             website_analysis=website_analysis,
@@ -2811,7 +3438,7 @@ Return JSON array only.
             ).strip()
             persona["persona_type"] = persona_type
 
-            if persona.get("generation_source") not in {"llm", "llm_refined", "llm_rescue"}:
+            if persona.get("generation_source") not in {"llm", "llm_refined", "llm_rescue", "llm_expanded"}:
                 persona["generation_source"] = "llm"
             persona["website_domain"] = website_analysis.get("domain")
             persona["website_url"] = website_analysis.get("url")
@@ -2841,15 +3468,104 @@ Return JSON array only.
             )
             normalized = self._sanitize_persona_content(normalized, website_analysis)
             normalized = self._ensure_concrete_behavior_markers(normalized, website_analysis, shared_objective)
-            if not self._has_site_grounding(normalized, website_analysis):
+            if not normalized.get("actions_site") or not self._has_site_grounding(normalized, website_analysis):
                 normalized = self._enrich_persona_grounding(normalized, website_analysis, shared_objective)
             normalized = self._ensure_concrete_behavior_markers(normalized, website_analysis, shared_objective)
             if self._persona_has_mixed_language(normalized):
                 normalized = self._sanitize_mixed_language_personas([normalized], target_language)[0]
             repaired.append(normalized)
+        repaired = self._ensure_two_persona_contrast(repaired)
         repaired = self._diversify_persona_behaviors(repaired, website_analysis, shared_objective)
+        repaired = self._remove_script_like_behavior_copy(repaired, website_analysis, shared_objective)
         repaired = self._rebalance_devices_if_supported(repaired, website_analysis)
         return self._deduplicate_persona_labels(repaired)
+
+    def _remove_script_like_behavior_copy(
+        self,
+        personas: List[Dict[str, Any]],
+        website_analysis: Dict[str, Any],
+        shared_objective: str,
+    ) -> List[Dict[str, Any]]:
+        """Last deterministic pass that converts QA-step phrasing into persona traits."""
+        controls = self._grounding_control_phrases(website_analysis, shared_objective, limit=8)
+        safe_controls = [self._humanized_control_cue(control) for control in controls] or ["visible workflow cues"]
+        cleaned: List[Dict[str, Any]] = []
+
+        for idx, persona in enumerate(personas, 1):
+            updated = deepcopy(persona)
+            if not self._script_like_behavior_hits(updated):
+                cleaned.append(updated)
+                continue
+
+            style = str(updated.get("style_navigation") or "").strip().lower()
+            speed = str(updated.get("vitesse_navigation") or "").strip().lower()
+            anchor = safe_controls[min(idx - 1, len(safe_controls) - 1)]
+            secondary = safe_controls[idx % len(safe_controls)] if len(safe_controls) > 1 else "required setup cues"
+            outcome = safe_controls[(idx + 1) % len(safe_controls)] if len(safe_controls) > 2 else "saved-record evidence"
+
+            if "prudent" in style or "verification" in style or speed in {"lente", "lent"}:
+                specifics = [
+                    f"Uses {anchor} to reduce uncertainty before committing.",
+                    f"Cross-checks {secondary} when the workflow context feels ambiguous.",
+                    f"Waits for {outcome} before treating the task as complete.",
+                ]
+                patterns = [
+                    "Slows down around required details and acts only when the current context feels coherent.",
+                    "Prefers a short verification pass over correcting avoidable setup mistakes later.",
+                ]
+            elif "direct" in style or "impulsif" in style or speed == "rapide":
+                specifics = [
+                    f"Uses {anchor} as the first good-enough signal to keep moving.",
+                    f"Treats {secondary} as sufficient once it matches the current goal.",
+                    f"Looks for {outcome} only after the main save path is complete.",
+                ]
+                patterns = [
+                    "Moves quickly through familiar admin flows and only slows when progress is blocked.",
+                    "Accepts a lightweight verification signal when the saved outcome is visible.",
+                ]
+            else:
+                specifics = [
+                    f"Uses {anchor} to stay oriented in the workflow.",
+                    f"Checks {secondary} once before committing.",
+                    f"Looks for {outcome} as the completion signal.",
+                ]
+                patterns = [
+                    "Balances speed with enough context checking to avoid obvious mistakes.",
+                    "Recovers by returning to the clearest workflow cue rather than exploring unrelated areas.",
+                ]
+
+            updated["comportements_specifiques"] = specifics
+            updated["patterns_comportement"] = patterns
+            cleaned.append(updated)
+
+        return cleaned
+
+    @staticmethod
+    def _ensure_two_persona_contrast(personas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Normalize behavior scalars when a two-persona LLM batch collapses to identical values."""
+        if len(personas) != 2:
+            return personas
+
+        repaired = [deepcopy(persona) for persona in personas]
+        speeds = {str(persona.get("vitesse_navigation") or "").strip().lower() for persona in repaired}
+        styles = {str(persona.get("style_navigation") or "").strip().lower() for persona in repaired}
+        patience = {str(persona.get("patience_attente_sec") or "").strip().lower() for persona in repaired}
+
+        if len(speeds - {""}) < 2:
+            repaired[0]["vitesse_navigation"] = "lente"
+            repaired[1]["vitesse_navigation"] = "rapide"
+        if len(styles - {""}) < 2:
+            repaired[0]["style_navigation"] = "verification-first"
+            repaired[1]["style_navigation"] = "direct"
+        if len(patience - {""}) < 2:
+            repaired[0]["patience_attente_sec"] = 30
+            repaired[1]["patience_attente_sec"] = 8
+
+        if not repaired[0].get("tolerance_erreurs"):
+            repaired[0]["tolerance_erreurs"] = "faible"
+        if not repaired[1].get("tolerance_erreurs"):
+            repaired[1]["tolerance_erreurs"] = "normale"
+        return repaired
 
     def _diversify_persona_behaviors(
         self,
@@ -2921,101 +3637,58 @@ Return JSON array only.
         shared_objective: str,
         expected_count: int,
     ) -> List[Dict[str, Any]]:
-        """Expand an undersized batch into distinct grounded variants without site-specific hardcoding."""
+        """Ask the LLM to expand an undersized batch instead of fabricating personas locally."""
         if len(personas) >= expected_count or not personas:
             return personas
 
-        controls = self._grounding_control_phrases(website_analysis, shared_objective, limit=10)
-        workflow_focus = controls[:5] or ["visible workflow cues"]
+        current_json = json.dumps(personas, ensure_ascii=False, indent=2)
+        prompt = f"""
+The previous LLM response produced only {len(personas)} valid personas, but the requested batch size is {expected_count}.
 
-        def build_actions(style: str) -> List[str]:
-            actions: List[str] = []
-            if workflow_focus:
-                actions.append(f"Starts from {workflow_focus[0]} when it is visible.")
-            if len(workflow_focus) > 1:
-                actions.append(f"Uses {workflow_focus[1]} to confirm the next step.")
-            if style == "builder" and len(workflow_focus) > 2:
-                actions.append(f"Moves into {workflow_focus[2]} once the initial details feel clear.")
-            elif style == "fast" and len(workflow_focus) > 2:
-                actions.append(f"Keeps momentum by relying on {workflow_focus[2]} instead of over-checking.")
-            elif len(workflow_focus) > 2:
-                actions.append(f"Rechecks {workflow_focus[2]} before using the final action.")
-            if len(workflow_focus) > 3:
-                actions.append(f"Treats {workflow_focus[3]} as the commit point for the flow.")
-            return actions[:4]
+Use the existing personas as seeds, reason from the same site evidence, and return a complete batch of exactly {expected_count} personas.
+Keep any already valid personas if they are useful, but add or rewrite personas so every person has a distinct name, title, decision style, confidence threshold, and error response.
 
-        variant_specs = [
-            {
-                "title": "Methodical Form Planner",
-                "style": "planner",
-                "pattern": "Starts by confirming the visible required details before committing to the next step.",
-                "behavior": f"Uses {workflow_focus[0]} to reduce uncertainty before moving forward.",
-                "motivation": "Wants the first pass to be usable without creating avoidable cleanup work.",
-                "navigation_speed": "lente",
-                "navigation_style": "prudent",
-                "patience": 28,
-                "tolerance": "normale",
-            },
-            {
-                "title": "Fast Form Finisher",
-                "style": "fast",
-                "pattern": "Moves through the visible workflow quickly and only slows down when a required detail blocks progress.",
-                "behavior": f"Treats {workflow_focus[0]} as enough guidance to keep momentum toward completion.",
-                "motivation": "Needs to complete the form flow efficiently and avoid unnecessary detours.",
-                "navigation_speed": "rapide",
-                "navigation_style": "impulsif",
-                "patience": 8,
-                "tolerance": "faible",
-            },
-            {
-                "title": "Publish-Ready Builder",
-                "style": "builder",
-                "pattern": "Prefers to confirm visible completion cues before using the final action.",
-                "behavior": f"Checks that {workflow_focus[0]} still aligns with the goal before finishing.",
-                "motivation": "Wants confidence that the form is complete before handing it off or publishing it.",
-                "navigation_speed": "moyenne",
-                "navigation_style": "prudent",
-                "patience": 18,
-                "tolerance": "haute",
-            },
-        ]
+Shared objective:
+"{shared_objective}"
 
-        expanded = [deepcopy(persona) for persona in personas]
-        source_index = 0
-        while len(expanded) < expected_count:
-            base = deepcopy(personas[source_index % len(personas)])
-            spec = variant_specs[(len(expanded) - len(personas)) % len(variant_specs)]
-            base["persona_title"] = spec["title"]
-            base["persona_type"] = spec["title"]
-            profile = base.get("behavioral_profile") or {}
-            if not isinstance(profile, dict):
-                profile = {"summary": str(profile)}
-            profile["summary"] = spec["pattern"]
-            profile["decision_style"] = spec["behavior"]
-            profile["detail_focus"] = workflow_focus[1] if len(workflow_focus) > 1 else "visible required details"
-            profile["confidence_threshold"] = workflow_focus[-1] if workflow_focus else "visible completion cues"
-            base["behavioral_profile"] = profile
-            base["vitesse_navigation"] = spec["navigation_speed"]
-            base["style_navigation"] = spec["navigation_style"]
-            base["patience_attente_sec"] = spec["patience"]
-            base["tolerance_erreurs"] = spec["tolerance"]
-            base["patterns_comportement"] = [spec["pattern"]]
-            base["comportements_specifiques"] = [spec["behavior"]]
-            base["motivation_principale"] = spec["motivation"]
-            base["actions_site"] = build_actions(spec["style"])
-            base["exploration_fonctionnalites"] = workflow_focus[:3]
-            expanded.append(
-                self._ensure_persona_shape(
-                    base,
-                    shared_objective=shared_objective,
-                    website_analysis=website_analysis,
-                    index=len(expanded) + 1,
-                    source=str(base.get("generation_source") or "llm_expanded"),
-                )
-            )
-            source_index += 1
+Site context:
+{self._format_site_context(website_analysis)}
 
+Grounded evidence:
+{self._format_evidence_catalog(website_analysis)}
+
+Observed controls:
+{self._format_observed_controls_catalog(website_analysis)}
+
+Current valid personas:
+{current_json}
+
+{self._persona_json_contract(expected_count)}
+Return valid JSON array only.
+"""
+        expanded = self._invoke_persona_batch(
+            prompt,
+            (
+                "You are a senior UX persona strategist expanding an undersized batch. "
+                "Use reasoning from the supplied site evidence and return JSON array only."
+            ),
+        )
+        expanded = self._validate_personas(
+            expanded,
+            shared_objective=shared_objective,
+            website_analysis=website_analysis,
+            source="llm_expanded",
+        )
         expanded = self._repair_personas_for_quality_issues(expanded, website_analysis, shared_objective)
+        issues = self._find_quality_issues(
+            expanded,
+            website_analysis,
+            shared_objective,
+            expected_count=expected_count,
+        )
+        hard_issues = [issue for issue in issues if not self._is_soft_quality_issue(issue)]
+        if hard_issues:
+            raise ValueError("LLM expansion failed quality checks: " + "; ".join(hard_issues))
         return expanded[:expected_count]
 
     def _build_deterministic_persona_batch(
@@ -3026,30 +3699,38 @@ Return JSON array only.
     ) -> List[Dict[str, Any]]:
         """Create a grounded fallback batch directly from observed controls when LLM output fails."""
         controls = self._grounding_control_phrases(website_analysis, shared_objective, limit=10)
-        workflow_focus = controls[:5] or ["visible workflow cues"]
+        workflow_context = self._workflow_context(website_analysis, shared_objective)
+        business_actions = [
+            str(action).strip()
+            for action in ((workflow_context.get("gherkin_actions") or []) if isinstance(workflow_context, dict) else [])
+            if str(action).strip()
+        ]
+        workflow_focus = business_actions[:5] or controls[:5] or ["visible workflow cues"]
+        subject_label = self._workflow_subject_label(website_analysis, shared_objective).title()
+        subject_lower = subject_label.lower()
         variants = [
             (
-                "Methodical Form Planner",
-                "Moves carefully through the visible form flow and confirms required details before continuing.",
-                "Wants the initial form setup to be clear enough that it will not need avoidable rework.",
+                f"Methodical {subject_label} Planner",
+                f"Moves carefully through the visible {subject_lower} flow and confirms required details before continuing.",
+                f"Wants the initial {subject_lower} setup to be clear enough that it will not need avoidable rework.",
                 "lente",
                 "prudent",
                 28,
                 "normale",
             ),
             (
-                "Fast Form Finisher",
-                "Uses the visible workflow cues to keep moving and only pauses when a required detail blocks progress.",
-                "Needs to finish the form efficiently without losing track of the main flow.",
+                f"Fast {subject_label} Finisher",
+                f"Uses the visible {subject_lower} workflow cues to keep moving and only pauses when a required detail blocks progress.",
+                f"Needs to finish the {subject_lower} work efficiently without losing track of the main flow.",
                 "rapide",
                 "impulsif",
                 8,
                 "faible",
             ),
             (
-                "Publish-Ready Builder",
-                "Builds toward the final visible action and checks for completion cues before committing.",
-                "Wants confidence that the form is ready before publishing or handing it off.",
+                f"Completion-Ready {subject_label} Builder",
+                f"Builds toward the final visible {subject_lower} action and checks for completion cues before committing.",
+                f"Wants confidence that the {subject_lower} work is ready before publishing or handing it off.",
                 "moyenne",
                 "prudent",
                 18,
@@ -3067,7 +3748,7 @@ Return JSON array only.
             actions = [
                 f"Starts from {workflow_focus[0]} when it is visible.",
                 f"Uses {workflow_focus[1] if len(workflow_focus) > 1 else 'visible required details'} to understand the next decision.",
-                f"Moves through {workflow_focus[2] if len(workflow_focus) > 2 else 'the visible builder controls'} once the setup feels clear.",
+                f"Moves through {workflow_focus[2] if len(workflow_focus) > 2 else f'the visible {subject_lower} controls'} once the setup feels clear.",
                 f"Treats {workflow_focus[3] if len(workflow_focus) > 3 else 'the final visible action'} as the point where the flow should feel complete.",
             ]
             persona = {
@@ -3080,15 +3761,15 @@ Return JSON array only.
                 "general_description": f"{persona_name} stays oriented around {workflow_focus[0]} and nearby cues while working toward {shared_objective}.",
                 "behavioral_profile": {
                     "summary": behavior,
-                    "navigation_pattern": f"Uses {workflow_focus[0]} as the anchor for the flow.",
+                    "navigation_pattern": f"Uses {workflow_focus[0]} as the anchor for the {subject_lower} flow.",
                     "decision_style": f"Relies on {workflow_focus[1] if len(workflow_focus) > 1 else 'visible cues'} before committing.",
-                    "exploration_depth": "Stays close to the visible form-building path rather than exploring unrelated areas.",
+                    "exploration_depth": f"Stays close to the visible {subject_lower} path rather than exploring unrelated areas.",
                     "friction_tolerance": "Slows down when a required detail or completion cue is unclear.",
                     "attention_style": f"Notices {workflow_focus[1] if len(workflow_focus) > 1 else 'required details'} before optional controls.",
-                    "exit_behavior": "Stops when the visible path no longer supports the objective.",
+                    "exit_behavior": f"Stops when the visible {subject_lower} path no longer supports the objective.",
                     "risk_appetite": "Moderate; acts when the visible controls feel trustworthy.",
                     "patience_pattern": "Keeps scanning nearby cues before trying a different route.",
-                    "quitting_rule": "Leaves the flow if the visible creation path no longer progresses.",
+                    "quitting_rule": f"Leaves the flow if the visible {subject_lower} path no longer progresses.",
                     "detail_focus": workflow_focus[1] if len(workflow_focus) > 1 else "visible required details",
                     "confidence_threshold": workflow_focus[-1] if workflow_focus else "visible completion cues",
                 },
@@ -3161,6 +3842,22 @@ Return JSON array only.
 
         print("🤖 Calling LLM for persona generation...")
 
+        _run_span = start_run_span(
+            "persona_generation",
+            input={
+                "num_personas": num_personas,
+                "objective": shared_objective,
+                "domain": website_analysis.get("domain"),
+            },
+            metadata={"provider": self.provider},
+        )
+        _trace_attrs = langfuse_trace_attributes(
+            name="Persona Generation",
+            session_id=str(website_analysis.get("domain") or website_analysis.get("url") or "persona-gen"),
+            tags=["persona-tester", "persona-generation", self.provider],
+            metadata={"provider": self.provider, "num_personas": num_personas},
+        )
+        _trace_attrs.__enter__()
         try:
             personas = self._llm_generate_personas(
                 website_analysis=website_analysis,
@@ -3178,6 +3875,11 @@ Return JSON array only.
                 website_analysis,
                 shared_objective,
                 num_personas,
+            )
+            personas = self._replace_repeated_default_names(
+                personas,
+                website_analysis,
+                shared_objective,
             )
 
             for i, persona in enumerate(personas):
@@ -3201,16 +3903,39 @@ Return JSON array only.
                     print(f"   - {issue}")
 
             self._attach_quality_scores(personas, website_analysis, shared_objective)
-            return self._finalize_personas(personas, website_analysis)
+            finalized = self._finalize_personas(personas, website_analysis)
+            score_current_run(
+                success=True,
+                status="success",
+                metadata={"personas": len(finalized)},
+            )
+            return finalized
 
         except Exception as e:
             print(f"❌ Persona generation failed: {e}")
-            return self._generate_fallback_personas(
-                website_analysis,
-                num_personas,
-                shared_objective,
-                demographics_config=demographics_config,
-            )
+            score_current_run(success=False, status="error")
+            if self._allow_deterministic_persona_fallback():
+                return self._generate_fallback_personas(
+                    website_analysis,
+                    num_personas,
+                    shared_objective,
+                    demographics_config=demographics_config,
+                    failure_reason=str(e),
+                )
+
+            raise RuntimeError(
+                "LLM persona generation failed and deterministic persona fallback is disabled. "
+                "No personas were generated because this run requires LLM-authored personas. "
+                "Use a model/provider that returns valid JSON without content filtering, or set "
+                "ALLOW_DETERMINISTIC_PERSONA_FALLBACK=true to re-enable local fallback personas."
+            ) from e
+        finally:
+            try:
+                _trace_attrs.__exit__(None, None, None)
+            except Exception:
+                pass
+            _run_span.end()
+            langfuse_flush()
 
     def _validate_personas(
         self,
@@ -3252,86 +3977,143 @@ Return JSON array only.
         num_personas: int,
         shared_objective: str,
         demographics_config: Dict[str, Any] | None = None,
+        failure_reason: str = "",
     ) -> List[Dict[str, Any]]:
-        """Final LLM-only rescue path when the main generation flow fails."""
+        """Final rescue path when the main LLM persona flow fails."""
+        if "content_filter" in str(failure_reason).lower():
+            print(
+                "LLM persona generation was blocked by provider content filtering; "
+                "using deterministic persona fallback from crawled workflow evidence."
+            )
+            personas = self._build_deterministic_persona_batch(
+                website_analysis=website_analysis,
+                expected_count=num_personas,
+                shared_objective=shared_objective,
+            )
+            return self._finalize_personas(personas, website_analysis)
+
         print("⚠️  Main persona flow failed; attempting a final LLM-only rescue.")
         demographics_block = self._format_demographic_constraints(demographics_config)
-        try:
-            prompt = self._build_persona_prompt(
+        rescue_prompts = [
+            self._build_persona_prompt(
                 website_analysis=website_analysis,
                 shared_objective=shared_objective,
                 num_personas=num_personas,
                 demographics_block=demographics_block,
                 mode="rescue",
-            )
-            personas = self._invoke_persona_batch(
-                prompt,
-                (
-                    "You are a senior UX persona strategist. The previous generation pipeline failed. "
-                    "Produce the best possible grounded persona batch from the provided site evidence only. "
-                    "Return JSON array only."
-                ),
-            )
-            personas = self._validate_personas(
-                personas,
-                shared_objective=shared_objective,
-                website_analysis=website_analysis,
-                source="llm_rescue",
-            )
-            personas = self._expand_persona_batch(
-                personas,
-                website_analysis,
-                shared_objective,
-                num_personas,
-            )
-            for persona in personas:
-                persona["objectif"] = shared_objective
-            personas = self._repair_personas_for_quality_issues(
-                personas,
-                website_analysis,
-                shared_objective,
-            )
-            final_issues = self._find_quality_issues(
-                personas,
-                website_analysis,
-                shared_objective,
-                expected_count=num_personas,
-            )
-            if final_issues:
-                hard_issues = [issue for issue in final_issues if not self._is_soft_quality_issue(issue)]
-                if hard_issues:
-                    repaired_personas = self._repair_personas_for_quality_issues(
-                        personas,
-                        website_analysis,
-                        shared_objective,
-                    )
-                    repaired_issues = self._find_quality_issues(
-                        repaired_personas,
-                        website_analysis,
-                        shared_objective,
-                        expected_count=num_personas,
-                    )
-                    repaired_hard_issues = [
-                        issue for issue in repaired_issues if not self._is_soft_quality_issue(issue)
-                    ]
-                    if repaired_hard_issues:
-                        raise ValueError("; ".join(repaired_hard_issues))
-                    personas = repaired_personas
-                    final_issues = repaired_issues
-                print("⚠️  Final rescue produced personas with soft quality warnings:")
-                for issue in final_issues:
-                    print(f"   - {issue}")
-            return self._finalize_personas(personas, website_analysis)
-        except Exception as rescue_error:
-            print(f"❌ Final LLM rescue failed: {rescue_error}")
-            deterministic_personas = self._build_deterministic_persona_batch(
-                website_analysis,
-                num_personas,
-                shared_objective,
-            )
-            if deterministic_personas:
-                print("⚠️  Using deterministic evidence-based persona fallback.")
-            return self._finalize_personas(deterministic_personas, website_analysis) if deterministic_personas else []
+            ),
+            f"""
+The previous persona generation pipeline failed. Regenerate from scratch using LLM reasoning from the evidence below.
+
+Shared objective, exactly:
+"{shared_objective}"
+
+Site context:
+{self._format_site_context(website_analysis)}
+
+Grounded evidence:
+{self._format_evidence_catalog(website_analysis)}
+
+Observed controls:
+{self._format_observed_controls_catalog(website_analysis)}
+
+{demographics_block}
+
+Reason about the user differences internally, then output only the final JSON.
+{self._persona_json_contract(num_personas)}
+Return valid JSON array only.
+""",
+        ]
+        last_error = ""
+        for attempt, prompt in enumerate(rescue_prompts, 1):
+            try:
+                print(f"   LLM-only rescue attempt {attempt}/{len(rescue_prompts)}...")
+                if last_error:
+                    prompt = f"{prompt}\n\nPrevious failure to avoid:\n{last_error}\n"
+                personas = self._invoke_persona_batch(
+                    prompt,
+                    (
+                        "You are a senior UX persona strategist. The previous generation pipeline failed. "
+                        "Produce the best possible grounded persona batch from the provided site evidence only. "
+                        "Return JSON array only."
+                    ),
+                )
+                personas = self._validate_personas(
+                    personas,
+                    shared_objective=shared_objective,
+                    website_analysis=website_analysis,
+                    source="llm_rescue",
+                )
+                personas = self._expand_persona_batch(
+                    personas,
+                    website_analysis,
+                    shared_objective,
+                    num_personas,
+                )
+                for persona in personas:
+                    persona["objectif"] = shared_objective
+                personas = self._repair_personas_for_quality_issues(
+                    personas,
+                    website_analysis,
+                    shared_objective,
+                )
+                final_issues = self._find_quality_issues(
+                    personas,
+                    website_analysis,
+                    shared_objective,
+                    expected_count=num_personas,
+                )
+                if final_issues:
+                    hard_issues = [issue for issue in final_issues if not self._is_soft_quality_issue(issue)]
+                    if hard_issues:
+                        personas = self._refine_personas_with_llm(
+                            personas,
+                            website_analysis,
+                            shared_objective,
+                            num_personas,
+                            hard_issues,
+                        )
+                        personas = self._validate_personas(
+                            personas,
+                            shared_objective=shared_objective,
+                            website_analysis=website_analysis,
+                            source="llm_rescue",
+                        )
+                        personas = self._repair_personas_for_quality_issues(
+                            personas,
+                            website_analysis,
+                            shared_objective,
+                        )
+                        final_issues = self._find_quality_issues(
+                            personas,
+                            website_analysis,
+                            shared_objective,
+                            expected_count=num_personas,
+                        )
+                        hard_issues = [issue for issue in final_issues if not self._is_soft_quality_issue(issue)]
+                        if hard_issues:
+                            raise ValueError("; ".join(hard_issues))
+                    print("⚠️  Final rescue produced personas with soft quality warnings:")
+                    for issue in final_issues:
+                        print(f"   - {issue}")
+                return self._finalize_personas(personas, website_analysis)
+            except Exception as rescue_error:
+                last_error = str(rescue_error)
+                print(f"❌ LLM-only rescue attempt {attempt} failed: {rescue_error}")
+
+        print(
+            "LLM rescue unavailable; using deterministic persona fallback "
+            "from crawled workflow evidence."
+        )
+        if last_error:
+            print(f"   Last LLM error: {last_error}")
+
+        personas = self._build_deterministic_persona_batch(
+            website_analysis=website_analysis,
+            expected_count=num_personas,
+            shared_objective=shared_objective,
+        )
+        return self._finalize_personas(personas, website_analysis)
 
     def save_personas(self, personas: List[Dict[str, Any]], output_dir: str = "personas") -> None:
         """Save personas to individual JSON files."""

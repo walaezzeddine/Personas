@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yaml
 from dotenv import load_dotenv
@@ -19,10 +20,27 @@ def _load_config() -> dict:
     with config_path.open("r", encoding="utf-8") as config_file:
         config = yaml.safe_load(config_file)
 
+    base_url = os.getenv("CRAWL_BASE_URL", "").strip()
+    login_url = os.getenv("CRAWL_LOGIN_URL", "").strip()
     objective = os.getenv("CRAWL_OBJECTIVE", "").strip()
+    session_state_file = os.getenv("CRAWL_SESSION_STATE_FILE", "").strip()
+
+    if base_url:
+        config.setdefault("site", {})
+        config["site"]["base_url"] = base_url
+        config["site"]["login_url"] = login_url or base_url
+
+        if not session_state_file:
+            domain = urlparse(base_url).netloc or "site"
+            safe_domain = "".join(char if char.isalnum() else "_" for char in domain).strip("_")
+            session_state_file = f"output/auth_state_{safe_domain or 'site'}.json"
+
     if objective:
         config.setdefault("task", {})
         config["task"]["objective"] = objective
+    if session_state_file:
+        config.setdefault("session", {})
+        config["session"]["state_file"] = session_state_file
 
     return config
 

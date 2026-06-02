@@ -434,9 +434,50 @@ class SnapshotCompressor:
         # Buttons, links, and generic form controls
         buttons = re.findall(r'button\s+"([^"]*)".*?\[ref=(e\d+)\]', raw)
         links = re.findall(r'link\s+"([^"]+)"\s*\[ref=(e\d+)\]', raw)
-        textboxes = re.findall(r'textbox\s+"([^"]*)".*?\[ref=(e\d+)\]', raw)
-        comboboxes = re.findall(r'combobox\s+"([^"]*)".*?\[ref=(e\d+)\]', raw)
-        textareas = re.findall(r'textarea\s+"([^"]*)".*?\[ref=(e\d+)\]', raw)
+        def _extract_form_controls(item_type: str) -> List[tuple[str, str, str]]:
+            controls: List[tuple[str, str, str]] = []
+            lines = raw.splitlines()
+            pattern = re.compile(rf'{item_type}\s+"([^"]*)"[^\n]*?\[ref=(e\d+)\](?::\s*(.*))?', re.IGNORECASE)
+            seen_refs = set()
+
+            for idx, line in enumerate(lines):
+                match = pattern.search(line)
+                if not match:
+                    continue
+
+                base_indent = len(line) - len(line.lstrip())
+                label = " ".join(str(match.group(1) or "").split()).strip()
+                ref = str(match.group(2) or "").strip()
+                inline_value = " ".join(str(match.group(3) or "").split()).strip()
+                value = inline_value if inline_value and inline_value != "|" else ""
+
+                for child_line in lines[idx + 1:idx + 5]:
+                    child_indent = len(child_line) - len(child_line.lstrip())
+                    if child_indent <= base_indent:
+                        break
+                    stripped = child_line.strip()
+                    if not stripped.startswith("-"):
+                        break
+                    value_match = re.match(r'-\s+/?(?:text|value):\s*(.+)$', stripped, flags=re.IGNORECASE)
+                    generic_match = re.match(r'-\s+generic:\s*(.+)$', stripped, flags=re.IGNORECASE)
+                    if value_match:
+                        value = " ".join(value_match.group(1).split()).strip()
+                        break
+                    if generic_match:
+                        candidate_value = " ".join(generic_match.group(1).split()).strip()
+                        if candidate_value and candidate_value not in {"*", "|"}:
+                            value = candidate_value
+                            break
+
+                if ref and ref not in seen_refs:
+                    controls.append((label, ref, value))
+                    seen_refs.add(ref)
+
+            return controls
+
+        textboxes = _extract_form_controls("textbox")
+        comboboxes = _extract_form_controls("combobox")
+        textareas = _extract_form_controls("textarea")
         options = re.findall(r'(?:option|menuitem|listitem)\s+"([^"]*)".*?\[ref=(e\d+)\]', raw)
 
         # Filter sticky header noise
@@ -447,20 +488,75 @@ class SnapshotCompressor:
 
         filtered_buttons = [(l, r) for l, r in buttons if l and not sticky_noise_re.search(l)]
         filtered_links = [(l, r) for l, r in links if l and not sticky_noise_re.search(l)]
-        filtered_textboxes = [(l, r) for l, r in textboxes if not sticky_noise_re.search(l or "")]
-        filtered_comboboxes = [(l, r) for l, r in comboboxes if not sticky_noise_re.search(l or "")]
-        filtered_textareas = [(l, r) for l, r in textareas if not sticky_noise_re.search(l or "")]
+        filtered_textboxes = [(l, r, v) for l, r, v in textboxes if not sticky_noise_re.search(l or "")]
+        filtered_comboboxes = [(l, r, v) for l, r, v in comboboxes if not sticky_noise_re.search(l or "")]
+        filtered_textareas = [(l, r, v) for l, r, v in textareas if not sticky_noise_re.search(l or "")]
 
-        def _prioritize_form_controls(items: List[tuple[str, str]]) -> List[tuple[str, str]]:
+        def _prioritize_form_controls(items: List[tuple[str, str, str]]) -> List[tuple[str, str, str]]:
             form_hint_re = re.compile(
                 r"name|description|type|status|frequency|email|password|phone|address|title|search|select|choose",
                 re.IGNORECASE,
             )
-            labeled = [item for item in items if (item[0] or "").strip()]
-            unlabeled = [item for item in items if not (item[0] or "").strip()]
-            prioritized = [item for item in labeled if form_hint_re.search(item[0] or "")]
-            remaining = [item for item in labeled if item not in prioritized]
-            return prioritized + remaining + unlabeled
+            def _score(item: tuple[str, str, str]) -> tuple[int, int, str]:
+                label = (item[0] or "").strip()
+                label_lower = label.lower()
+                required_rank = 0 if "*" in label else 1
+                noise_rank = 1 if label_lower.startswith(("filter ", "search ")) else 0
+                hint_rank = 0 if form_hint_re.search(label) else 1
+                return (required_rank, noise_rank, hint_rank, label_lower)
+
+            return sorted(items, key=_score)
+
+        def _format_form_control(item_type: str, label: str, ref: str, value: str = "") -> str:
+            cleaned_value = " ".join(str(value or "").split()).strip()
+            if "password" in (label or "").lower() and cleaned_value:
+                cleaned_value = "<redacted>"
+            if len(cleaned_value) > 120:
+                cleaned_value = cleaned_value[:117] + "..."
+            value_part = f' value="{cleaned_value.replace(chr(34), chr(39))}"' if cleaned_value else ""
+            return f"- {item_type} \"{label}\" ref={ref}{value_part}"
+
+        def _extract_grid_rows(limit: int = 5) -> List[str]:
+            rows: List[str] = []
+            lines = raw.splitlines()
+            row_pattern = re.compile(
+                r'(?:row|tr)\s+"?([^"\[]*)"?[^\n]*(?:\[ref=e\d+\]|ref=e\d+)?',
+                re.IGNORECASE,
+            )
+            child_pattern = re.compile(
+                r'(?:gridcell|cell|button|link|menuitem)\s+"([^"]+)"[^\n]*(?:\[ref=(e\d+)\]|ref=(e\d+))?',
+                re.IGNORECASE,
+            )
+            for idx, line in enumerate(lines):
+                if len(rows) >= limit:
+                    break
+                row_match = row_pattern.search(line)
+                if not row_match:
+                    continue
+                base_indent = len(line) - len(line.lstrip())
+                cells: List[str] = []
+                row_label = " ".join(str(row_match.group(1) or "").split()).strip()
+                if row_label and row_label.lower() not in {"row", "table row"}:
+                    cells.append(row_label[:140])
+                for child_line in lines[idx + 1: idx + 20]:
+                    child_indent = len(child_line) - len(child_line.lstrip())
+                    if child_indent <= base_indent:
+                        break
+                    child_match = child_pattern.search(child_line)
+                    if not child_match:
+                        continue
+                    label = " ".join(str(child_match.group(1) or "").split()).strip()
+                    ref = child_match.group(2) or child_match.group(3) or ""
+                    if not label:
+                        continue
+                    suffix = f" ref={ref}" if ref and re.search(r"\b(view|details?|edit|open)\b", label, re.IGNORECASE) else ""
+                    entry = f"{label[:120]}{suffix}"
+                    if entry not in cells:
+                        cells.append(entry)
+                row_text = " | ".join(cells)
+                if row_text and row_text not in rows:
+                    rows.append(row_text)
+            return rows
 
         if filtered_buttons:
             parts.append("BUTTONS:\n" + "\n".join([f"- {label} ref={ref}" for label, ref in filtered_buttons[:10]]))
@@ -468,15 +564,19 @@ class SnapshotCompressor:
             parts.append("LINKS:\n" + "\n".join([f"- {label} ref={ref}" for label, ref in filtered_links[:12]]))
 
         form_controls = []
-        for label, ref in _prioritize_form_controls(filtered_textboxes)[:8]:
-            form_controls.append(f"- textbox \"{label}\" ref={ref}")
-        for label, ref in _prioritize_form_controls(filtered_textareas)[:4]:
-            form_controls.append(f"- textarea \"{label}\" ref={ref}")
-        for label, ref in _prioritize_form_controls(filtered_comboboxes)[:8]:
-            form_controls.append(f"- combobox \"{label}\" ref={ref}")
+        for label, ref, value in _prioritize_form_controls(filtered_textboxes)[:8]:
+            form_controls.append(_format_form_control("textbox", label, ref, value))
+        for label, ref, value in _prioritize_form_controls(filtered_textareas)[:4]:
+            form_controls.append(_format_form_control("textarea", label, ref, value))
+        for label, ref, value in _prioritize_form_controls(filtered_comboboxes)[:8]:
+            form_controls.append(_format_form_control("combobox", label, ref, value))
 
         if form_controls:
             parts.append("FORM CONTROLS:\n" + "\n".join(form_controls))
+
+        grid_rows = _extract_grid_rows()
+        if grid_rows:
+            parts.append("DATA GRID ROWS:\n" + "\n".join(f"- {row}" for row in grid_rows))
 
         visible_options = []
         for label, ref in options[:12]:

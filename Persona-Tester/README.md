@@ -1,218 +1,327 @@
-# Persona Automation - Architecture Physique et Logique
+# Persona Automation - Architecture
 
-Ce projet automatise des tests UX en simulant des utilisateurs synthétiques (personas) sur des sites web réels.
+This document describes the current architecture of the Persona Automation application.
 
-Objectif principal:
-- analyser un site,
-- générer des personas réalistes et cohérents,
-- générer un scénario de navigation par persona,
-- exécuter ce scénario dans un navigateur via Playwright/MCP,
-- stocker les traces d'exécution pour analyse.
+For installation and deployment instructions, use the root `README.md`.
 
-## 1) Architecture Physique
+## Purpose
 
-### 1.1 Vue d'ensemble des couches
+Persona Automation helps test a real website by simulating user personas.
 
-- Couche présentation: `frontend/web` (React + TypeScript)
-- Couche API: `Backend/src/api/routes.py` (FastAPI)
-- Couche intelligence métier/LLM: `Backend/src/agents` et `Backend/src/tools`
-- Couche persistance: `Backend/database` (SQLite)
-- Couche exécution navigateur: agent Playwright MCP custom (`mcp-server/playwright-custom`)
+The application can:
 
-### 1.2 Arborescence utile (simplifiée)
+- analyze a website from crawled browser content,
+- generate grounded UX personas for a shared objective,
+- generate a test scenario for each persona,
+- execute a scenario in a browser through Playwright/MCP,
+- store personas, scenarios, execution logs, and traces for review.
+
+## Physical Architecture
 
 ```text
 Persona-Tester/
-├── Backend/
-│   ├── src/
-│   │   ├── main.py                       # Entrée backend
-│   │   ├── api/routes.py                 # Endpoints FastAPI
-│   │   ├── agents/
-│   │   │   ├── persona_generator.py      # Génération personas
-│   │   │   ├── persona_action_planner.py # Plan d'actions persona (review)
-│   │   │   └── persona_agent.py          # Exécution runtime (ReAct + MCP)
-│   │   ├── tools/
-│   │   │   ├── website_analyzer.py       # Analyse du site
-│   │   │   ├── scenario_generator.py     # Génération de scénario
-│   │   │   └── dom_extractor.py          # Résumé DOM pour LLM
-│   │   ├── prompts/builder.py            # Construction du prompt système
-│   │   └── models/db_manager.py          # Accès DB
-│   ├── database/
-│   │   ├── persona_automation.db         # SQLite
-│   │   └── schema.sql
-│   └── .env
-├── frontend/
-│   └── web/src/
-│       ├── App.tsx                       # Dashboard principal
-│       ├── ScriptModal.tsx               # Vue scénario/script
-│       └── PlaywrightHistory.tsx         # Historique exécutions
-└── mcp-server/playwright-custom/agent.py # Agent Playwright MCP custom
+|-- Backend/
+|   |-- src/
+|   |   |-- main.py                         # Backend entry point
+|   |   |-- api/
+|   |   |   |-- routes.py                   # FastAPI app composition
+|   |   |   |-- deps.py                     # Shared app/dependencies
+|   |   |   `-- routers/                    # Domain routers/endpoints
+|   |   |       |-- generation.py           # Website/test config/persona generation
+|   |   |       |-- playwright.py           # Scenario generation and browser execution
+|   |   |       |-- personas.py             # Persona CRUD and action refresh
+|   |   |       |-- websites.py             # Website lookup/deletion
+|   |   |       |-- runs.py                 # Run trace/history endpoints
+|   |   |       `-- stats.py                # Dashboard analytics
+|   |   |-- agents/
+|   |   |   |-- persona_generator.py        # LLM persona generation and quality gates
+|   |   |   |-- persona_agent.py            # ReAct execution runtime
+|   |   |   |-- persona_action_planner.py   # Persona action planning/review
+|   |   |   |-- action_executor.py          # Runtime action guards/helpers
+|   |   |   |-- dom_parser.py               # DOM/ref parsing helpers
+|   |   |   |-- trace_formatter.py          # Trace/task formatting helpers
+|   |   |   `-- website_context.py          # Website context utilities
+|   |   |-- tools/
+|   |   |   |-- website_analyzer.py         # Website/crawl analysis
+|   |   |   |-- scenario_generator.py       # Scenario generation and sanitization
+|   |   |   |-- crawler_orchestrator.py     # Authenticated crawler orchestration
+|   |   |   |-- workflow_context.py         # Objective-specific workflow slice
+|   |   |   |-- dom_extractor.py            # Compact DOM extraction
+|   |   |   `-- parser.py                   # ReAct response parsing
+|   |   |-- prompts/
+|   |   |   |-- builder.py                  # Persona execution system prompt
+|   |   |   `-- execution_prompt.py         # Runtime execution policy prompt
+|   |   |-- models/
+|   |   |   `-- db_manager.py              # SQLite persistence layer
+|   |   |-- observability/                 # Langfuse/cost/quality telemetry
+|   |   `-- utils/
+|   |       `-- config.py                  # Runtime configuration
+|   |-- database/
+|   |   `-- schema.sql
+|   |-- data/                             # Generated persona/scenario files
+|   `-- requirements.txt
+|-- frontend/
+|   `-- web/
+|       |-- src/
+|       |   |-- App.tsx                    # Main dashboard
+|       |   |-- TestConfigurationWizard.tsx # Test setup wizard
+|       |   |-- PersonaDetailModal.tsx     # Persona/scenario detail view
+|       |   |-- ScriptModal.tsx            # Scenario/script review
+|       |   |-- CheckActionsModal.tsx      # Action review UI
+|       |   |-- PlaywrightHistory.tsx      # Execution history
+|       |   |-- TraceViewer.tsx            # Run trace viewer
+|       |   |-- config.ts                  # API base URL config
+|       |   |-- types/                     # Shared frontend types
+|       |   `-- utils/                     # Frontend display utilities
+|       `-- package.json
+|-- mcp-server/
+|   `-- playwright-custom/
+|       |-- server.js                     # Custom Node MCP server
+|       |-- agent.py                      # Python-side agent helper
+|       `-- package.json
+`-- run_backend.py                       # Backend launcher from Persona-Tester/
 ```
 
-### 1.3 Déploiement local
+The authenticated crawler lives at repository root:
+
+```text
+../crawler/
+|-- main.py
+|-- crawler/
+|   |-- auth.py
+|   |-- crawl.py
+|   `-- utils.py
+|-- config.yaml
+`-- requirements.txt
+```
+
+## Runtime Ports
 
 - Frontend: `http://localhost:5173`
 - Backend API: `http://localhost:5000`
-- Modèle LLM local (par défaut): Ollama sur `http://localhost:11434/v1`
-- DB: SQLite locale dans `Backend/database`
+- Backend docs: `http://localhost:5000/docs`
+- Optional local Ollama: `http://localhost:11434/v1`
 
-## 2) Architecture Logique
+## Logical Pipeline
 
-### 2.1 Pipeline global (end-to-end)
+### 1. Test Configuration
 
-1. L'utilisateur configure un test via le frontend.
-2. L'API backend enregistre le site cible.
-3. `WebsiteAnalyzer` produit une analyse structurée + `llm_context`.
-4. `PersonaGenerator` crée N personas à objectif partagé.
-5. Les personas sont persistés en base (JSON + métadonnées).
-6. `ScenarioGenerator` (ou `PersonaActionPlanner`) produit les actions/scénarios.
-7. Le frontend peut afficher/éditer les actions.
-8. `PersonaAgent` exécute le scénario via les outils Playwright MCP.
-9. Les logs/steps/screenshots/statuts sont stockés et exposés par API.
+The user configures a test from the frontend wizard.
 
-### 2.2 Flux de données
+Main endpoint paths:
 
-- Entrée: URL + configuration test + objectif
-- Analyse: JSON d'analyse du site (`website_analyses.raw_json`)
-- Génération: JSON persona (`personas.persona_json`)
-- Scénarisation: JSON scénario (`playwright_test_executions.generated_script`)
-- Exécution: logs d'étapes + erreurs + capture + durée
+- `POST /api/test-config`
+- `POST /api/test-config-authenticated`
 
-### 2.3 Comportement runtime
+The authenticated endpoint runs the external `crawler/` pipeline before analysis.
 
-- Le runtime suit un pattern ReAct: Observation -> Raisonnement -> Action.
-- Le scénario guide le comportement, mais l'état réel de page reste la vérité opérationnelle.
-- Le `dom_extractor` compresse le DOM en éléments actionnables (liens, boutons, inputs, modal/popup).
-- `persona_agent.py` applique des règles générales + règles spécifiques par site quand nécessaire.
+### 2. Crawl and Website Analysis
 
-## 3) Composants et responsabilités
+For authenticated flows:
 
-### Frontend (React)
+1. `crawler_orchestrator.py` starts the Crawl4AI subprocess.
+2. The crawler logs in when credentials are provided.
+3. It writes crawled page data.
+4. `website_analyzer.py` builds a structured website analysis.
+5. `workflow_context.py` extracts objective-specific controls, fields, pages, actions, and verification cues.
 
-- `App.tsx`
-	- orchestre génération personas, génération scénario, lancement exécution,
-	- appelle les endpoints backend,
-	- affiche les erreurs métier (ex: persona introuvable).
+The analyzer can use an LLM first, then fallback to deterministic crawler-derived context when JSON synthesis fails.
 
+### 3. Persona Generation
+
+`persona_generator.py` generates personas from:
+
+- website analysis,
+- workflow context,
+- shared test objective,
+- optional demographics,
+- site evidence and observed controls.
+
+It then applies deterministic quality gates:
+
+- objective alignment,
+- site grounding,
+- behavioral diversity,
+- device/speed/style contrast,
+- unsupported behavior detection,
+- script-like behavior cleanup,
+- quality score calculation.
+
+The generator is LLM-first. Deterministic fallback personas are disabled unless explicitly enabled by configuration.
+
+### 4. Scenario Generation
+
+`scenario_generator.py` generates one scenario per persona.
+
+Scenario output includes:
+
+- `name`,
+- `description`,
+- `key_actions`,
+- `success_criteria`,
+- `strict_done_validation`.
+
+The generator uses Gherkin/business-flow context when available. It sanitizes LLM output to avoid unsupported steps, such as invented status checks or wrong submit labels.
+
+### 5. Human Review in Frontend
+
+The frontend lets the user inspect:
+
+- personas,
+- persona motivations and behavior patterns,
+- generated scenario steps,
+- execution history,
+- traces and step logs.
+
+Important UI components:
+
+- `TestConfigurationWizard.tsx`
+- `PersonaDetailModal.tsx`
 - `ScriptModal.tsx`
-	- visualise script/scénario,
-	- permet édition avant exécution.
-
+- `CheckActionsModal.tsx`
 - `PlaywrightHistory.tsx`
-	- affiche l'historique des exécutions et statuts.
+- `TraceViewer.tsx`
 
-### API FastAPI
+### 6. Browser Execution
 
-- `Backend/src/api/routes.py`
-	- expose endpoints `generate`, `run-script`, `executions`, `stats`, etc.,
-	- coordonne analyse -> génération -> exécution,
-	- gère les erreurs de cohérence (persona absente, exécution verrouillée, etc.).
+`persona_agent.py` executes scenarios using a ReAct loop:
 
-### Intelligence de génération
-
-- `website_analyzer.py`
-	- transforme le crawl/snapshot en profil fonctionnel de site,
-	- produit un `llm_context` orienté génération de personas.
-
-- `persona_generator.py`
-	- génère des personas diversifiés mais alignés sur le même objectif,
-	- injecte device, vitesse, style, patience, sensibilité prix, douleurs, actions_site,
-	- normalise et valide les champs.
-
-- `scenario_generator.py`
-	- produit un scénario de test structuré: `key_actions`, `success_criteria`, `description`.
-
-- `persona_action_planner.py`
-	- produit un plan d'actions pondéré par traits persona,
-	- utile pour revue humaine avant exécution.
-
-### Runtime d'exécution
-
-- `persona_agent.py`
-	- exécute le scénario dans le navigateur via MCP,
-	- applique stratégies d'interaction visibles,
-	- gère retries, erreurs, blocages UI (modals/overlays), et contrôle de progression.
-
-- `dom_extractor.py`
-	- extrait un état de page compact et actionnable pour le LLM,
-	- expose signaux utiles: clickables, inputs, produits, popups.
-
-### Persistance
-
-- `models/db_manager.py` + `database/schema.sql`
-	- stockage central des websites, analyses, personas, sessions de génération,
-		exécutions Playwright, logs de steps.
-
-## 4) Pourquoi ce choix d'architecture
-
-### Séparation des responsabilités
-
-- Frontend: UX, orchestration visuelle, contrôle utilisateur.
-- Backend API: coordination des workflows, sécurité métier, cohérence de données.
-- Agents/Tools: logique IA spécialisée et réutilisable.
-- DB: traçabilité complète et auditabilité des runs.
-
-Ce découpage réduit le couplage et permet de faire évoluer chaque couche séparément.
-
-### Pipeline orienté données
-
-Le projet conserve chaque artefact intermédiaire (analyse, persona, scénario, logs).
-Avantages:
-- debug plus rapide,
-- reproductibilité,
-- comparaison de stratégies de génération,
-- amélioration incrémentale des prompts/règles runtime.
-
-### Architecture hybride "LLM + garde-fous"
-
-- LLM pour générer et raisonner.
-- Règles runtime déterministes pour fiabiliser l'exécution (formats d'actions, anti-loop, popup handling).
-
-Ce compromis donne plus de robustesse qu'une approche purement générative.
-
-### Provider-agnostic
-
-Support de plusieurs providers (Ollama/OpenAI/Google/GitHub) dans les composants de génération.
-Cela évite le verrouillage fournisseur et facilite les tests de modèles.
-
-## 5) Endpoints clés
-
-- `POST /api/test-config`: analyse + génération personas
-- `POST /api/playwright/generate`: génération de scénario pour une persona
-- `POST /api/playwright/run-script`: exécution scenario par `execution_id`
-- `GET /api/playwright/executions`: historique d'exécution
-- `GET /api/personas`, `GET /api/websites`, `GET /api/stats`
-
-## 6) Démarrage recommandé
-
-### Prérequis
-
-- Python 3.10+
-- Node.js 18+
-- Ollama local actif (ou autre provider configuré)
-
-### Backend
-
-```bash
-cd Backend
-python src/main.py
+```text
+Observation -> Thought -> Action -> Tool result -> Updated observation
 ```
 
-### Frontend
+The runtime uses:
+
+- Playwright/MCP browser tools,
+- compact DOM snapshots,
+- visible refs and labels,
+- action guards,
+- stale-ref recovery,
+- auth-flow guards,
+- combobox/dropdown handling,
+- post-save verification requirements,
+- strict completion checks.
+
+The browser page state is treated as the operational source of truth. The scenario guides intent, but the agent must interact with visible page elements.
+
+### 7. Persistence and Traceability
+
+The backend stores:
+
+- websites,
+- website analyses,
+- personas,
+- generated scenarios,
+- execution records,
+- step-by-step traces,
+- run logs and statuses.
+
+Primary persistence layer:
+
+- `Backend/src/models/db_manager.py`
+- `Backend/database/schema.sql`
+
+## API Architecture
+
+`Backend/src/api/routes.py` mounts domain routers. The actual endpoints live in `Backend/src/api/routers/`.
+
+Important endpoints:
+
+- `POST /api/generate`
+- `POST /api/test-config`
+- `POST /api/test-config-authenticated`
+- `GET /api/test-config/status/{session_id}`
+- `GET /api/personas`
+- `GET /api/personas/{persona_id}`
+- `PUT /api/personas/{persona_id}/actions`
+- `POST /api/personas/{persona_id}/generate-actions`
+- `GET /api/websites`
+- `GET /api/websites/{website_id}`
+- `POST /api/playwright/generate`
+- `POST /api/playwright/run-script`
+- `GET /api/playwright/executions`
+- `GET /api/playwright/executions/{execution_id}`
+- `GET /api/playwright/executions/{execution_id}/logs`
+- `PUT /api/playwright/executions/{execution_id}/script`
+- `GET /api/runs`
+- `POST /api/runs/start`
+- `GET /api/runs/{run_id}/steps`
+- `GET /api/runs/{run_id}/trace`
+- `GET /api/stats`
+- `GET /api/analytics`
+
+## LLM Provider Architecture
+
+The backend supports multiple providers through environment variables:
+
+- Groq
+- OpenAI
+- Google
+- GitHub Models
+- Ollama
+
+The current runtime reads provider/model configuration from `Backend/.env`.
+
+Example:
+
+```env
+LLM_PROVIDER=groq
+GROQ_API_KEY=your_key
+GROQ_MODEL=llama-3.3-70b-versatile
+```
+
+## Design Principles
+
+### Layered Responsibilities
+
+- Frontend: user workflow, display, review, execution controls.
+- API routers: request validation and orchestration.
+- Agents/tools: LLM generation, analysis, runtime reasoning, browser interaction.
+- Database: traceability, auditability, and replay support.
+- Crawler/MCP: external browser automation support.
+
+### LLM plus Deterministic Guards
+
+The project does not trust LLM output blindly.
+
+It uses LLMs for:
+
+- summarization,
+- persona creation,
+- scenario drafting,
+- browser reasoning.
+
+It uses deterministic code for:
+
+- JSON parsing and repair,
+- persona quality checks,
+- scenario sanitization,
+- UI-action safety,
+- post-save verification,
+- run status classification.
+
+### Traceable End-to-End Runs
+
+Each stage creates an artifact:
+
+```text
+configuration -> crawl -> analysis -> persona -> scenario -> execution trace
+```
+
+This makes debugging easier and allows generation/execution quality to improve incrementally.
+
+## Recommended Startup
+
+From `Persona-Tester/`:
 
 ```bash
-cd frontend/web
-npm install
+python run_backend.py
+```
+
+From `Persona-Tester/frontend/web/`:
+
+```bash
 npm run dev
 ```
 
-## 7) Résumé exécutif
-
-Le projet suit une architecture en couches claire (UI -> API -> génération IA -> exécution browser -> persistance), avec un pipeline explicite et traçable.
-
-Le choix majeur est de combiner:
-- génération intelligente contextuelle (analyse + personas + scénarios),
-- exécution déterministe instrumentée,
-- stockage complet des artefacts,
-
-afin d'obtenir un système robuste, auditable, et itératif pour les tests UX pilotés par personas.
+For full setup and deployment steps, see the root `README.md`.

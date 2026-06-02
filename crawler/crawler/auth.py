@@ -374,6 +374,21 @@ def _resolve_llm_api_key(llm_config: dict[str, Any]) -> str | None:
     return os.getenv("OPENAI_API_KEY")
 
 
+def _normalize_browser_use_base_url(provider: str, base_url: str | None) -> str | None:
+    """Normalize provider base URLs for browser-use chat clients."""
+    normalized = str(base_url or "").strip().rstrip("/")
+    if not normalized:
+        return None
+
+    if provider == "groq":
+        for suffix in ("/openai/v1", "/v1"):
+            if normalized.lower().endswith(suffix):
+                normalized = normalized[: -len(suffix)].rstrip("/")
+                break
+
+    return normalized or None
+
+
 def _build_browser_use_llm(config: dict[str, Any]):
     llm_config = config["llm"]
     provider = str(llm_config.get("provider", "openai")).lower()
@@ -391,10 +406,12 @@ def _build_browser_use_llm(config: dict[str, Any]):
             "temperature": llm_config.get("temperature"),
         }
 
-        for key in ("base_url",):
-            value = llm_config.get(key)
-            if value is not None:
-                llm_kwargs[key] = value
+        groq_base_url = _normalize_browser_use_base_url(
+            "groq",
+            llm_config.get("base_url") or os.getenv("GROQ_BASE_URL"),
+        )
+        if groq_base_url is not None:
+            llm_kwargs["base_url"] = groq_base_url
 
         return ChatGroq(**llm_kwargs)
 

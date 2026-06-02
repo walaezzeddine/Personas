@@ -6,6 +6,7 @@ import asyncio
 import json
 import base64
 import re
+import unicodedata
 from typing import Dict, List, Optional, Any
 from urllib.parse import urlparse
 from pathlib import Path
@@ -19,10 +20,21 @@ from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
 
 from ..prompts.builder import build_system_prompt
+from ..prompts.execution_prompt import build_execution_prompt
 from ..tools.parser import parse_response
 from ..tools.dom_extractor import SnapshotCompressor
 from ..utils.config import Config
 from ..strategies import get_strategy
+from ..observability import (
+    langfuse_observation,
+    langfuse_update_observation,
+    record_generation_usage,
+)
+
+# ── Extracted sub-modules ────────────────────────────────────────────
+from .dom_parser import DOMParser
+from .action_executor import ActionExecutor
+from .trace_formatter import TraceFormatter
 
 # Optional MCP dependencies — imported lazily so the existing pipeline keeps
 # working even when langchain-mcp-adapters is not installed.
@@ -54,10 +66,65 @@ except ImportError:
 # GEMINI VISION — END
 
 
-class PersonaAgent:
-    FORCED_USERNAME = "bilel.el-haddad@talan.com"
-    FORCED_PASSWORD = "PersonaGen#2026"
+def _redact_observability_payload(value: Any) -> Any:
+    """Redact obvious secrets before sending payloads to observability tools."""
+    if isinstance(value, dict):
+        redacted = {}
+        for key, item in value.items():
+            key_text = str(key).lower()
+            if any(secret_key in key_text for secret_key in ("password", "token", "secret", "api_key")):
+                redacted[key] = "<redacted>"
+            else:
+                redacted[key] = _redact_observability_payload(item)
+        return redacted
+    if isinstance(value, list):
+        return [_redact_observability_payload(item) for item in value]
+    return value
 
+
+def _short_observability_text(text: Any, limit: int = 2000) -> str:
+    rendered = str(text or "")
+    return rendered if len(rendered) <= limit else rendered[:limit] + "... (truncated)"
+
+
+def _runtime_secret_pairs(credentials: Dict[str, str]) -> List[tuple[str, str]]:
+    """Map runtime credential values to safe placeholders for logs/prompts."""
+    pairs: List[tuple[str, str]] = []
+    username = str((credentials or {}).get("username") or "").strip()
+    password = str((credentials or {}).get("password") or "").strip()
+    if username:
+        pairs.append((username, "__PERSONA_USERNAME__"))
+    if password:
+        pairs.append((password, "__PERSONA_PASSWORD__"))
+    return pairs
+
+
+def _redact_runtime_secrets(value: Any, credentials: Dict[str, str]) -> Any:
+    """Recursively redact runtime credentials from strings, dicts, and lists."""
+    pairs = _runtime_secret_pairs(credentials)
+    if not pairs:
+        return value
+    if isinstance(value, dict):
+        return {key: _redact_runtime_secrets(item, credentials) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_runtime_secrets(item, credentials) for item in value]
+    if not isinstance(value, str):
+        return value
+
+    redacted = value
+    for secret, placeholder in pairs:
+        redacted = redacted.replace(secret, placeholder)
+    return redacted
+
+
+def _cap_text(text: Any, limit: int, label: str = "truncated") -> str:
+    rendered = str(text or "")
+    if len(rendered) <= limit:
+        return rendered
+    return rendered[:limit] + f"\n... ({label}, {len(rendered)} chars total)"
+
+
+class PersonaAgent:
     def __init__(self, user: dict, scenario: dict = None, config: Config = None,
                  use_mcp: bool = False):
         """
@@ -76,7 +143,19 @@ class PersonaAgent:
         self.use_mcp = use_mcp
 
         # Build system prompt with persona and scenario
-        self.system_prompt = build_system_prompt(user, scenario)
+        with langfuse_observation(
+            "prompt.build_system_prompt",
+            as_type="span",
+            metadata={
+                "persona_id": user.get("id") or user.get("persona_id"),
+                "scenario_name": scenario.get("name") if isinstance(scenario, dict) else None,
+            },
+        ) as prompt_observation:
+            self.system_prompt = build_system_prompt(user, scenario)
+            langfuse_update_observation(
+                prompt_observation,
+                output={"prompt_chars": len(self.system_prompt)},
+            )
         self.history: List = []
 
         # History limit: 2 derniers échanges (keep within token budget)
@@ -243,28 +322,35 @@ class PersonaAgent:
             return self.llm
     
     def _build_user_message(self, page_content: str, page_url: str, step: int) -> str:
+        return TraceFormatter._build_user_message(page_content, page_url, step)
 
-        # Truncate page content to avoid exceeding API limits (max 8000 chars)
-        max_content_length = 8000
-        if len(page_content) > max_content_length:
-            page_content = page_content[:max_content_length] + "\n...[Content truncated]"
+    @staticmethod
+    def _normalized_ascii_text(value: Any) -> str:
+        text = str(value or "").lower()
+        return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
 
-        message = f"""
-═══════════════════════════════════════════════════════════════
-STEP {step} - Current State
-═══════════════════════════════════════════════════════════════
+    @staticmethod
+    def _contains_term(text: str, term: str, *, prefix: bool = False) -> bool:
+        normalized = PersonaAgent._normalized_ascii_text(text)
+        term = PersonaAgent._normalized_ascii_text(term).strip()
+        if not normalized or not term:
+            return False
+        if any(char in term for char in (" ", "-", "/")):
+            return term in normalized
+        suffix = r"\w*" if prefix else ""
+        return bool(re.search(rf"\b{re.escape(term)}{suffix}\b", normalized))
 
-Current URL: {page_url}
+    @staticmethod
+    def _contains_any_term(text: str, terms: tuple[str, ...], *, prefixes: tuple[str, ...] = ()) -> bool:
+        return any(
+            PersonaAgent._contains_term(text, term, prefix=term in prefixes)
+            for term in terms
+        )
 
-Page Content (truncated):
-───────────────────────────────────────────────────────────────
-{page_content}
-───────────────────────────────────────────────────────────────
-
-Based on what you see above, what is your next action?
-Remember to respond in the exact format: Thought / Action / Target
-"""
-        return message
+    @staticmethod
+    def _looks_like_commit_click_text(text: str) -> bool:
+        normalized = PersonaAgent._normalized_ascii_text(text)
+        return bool(re.search(r"\b(?:publish|submit|confirm|finish)\b|\bsave\b", normalized))
 
     @staticmethod
     def _objective_profile(objective: str) -> Dict[str, Any]:
@@ -280,11 +366,11 @@ Remember to respond in the exact format: Thought / Action / Target
         ]
         login_markers = ["login", "sign in", "log in", "authenticate", "connexion", "connecter"]
 
-        if any(marker in goal for marker in create_markers):
+        if PersonaAgent._contains_any_term(goal, tuple(create_markers)):
             return {"kind": "create", "requires_strict_done": True}
-        if any(marker in goal for marker in purchase_markers):
+        if PersonaAgent._contains_any_term(goal, tuple(purchase_markers)):
             return {"kind": "purchase", "requires_strict_done": True}
-        if any(marker in goal for marker in login_markers):
+        if PersonaAgent._contains_any_term(goal, tuple(login_markers)):
             return {"kind": "login", "requires_strict_done": True}
         return {"kind": "generic", "requires_strict_done": False}
 
@@ -303,6 +389,9 @@ Remember to respond in the exact format: Thought / Action / Target
                 "meaningful_input_seen": False,
                 "submit_action_seen": False,
                 "post_submit_evidence_seen": False,
+                "created_record_name": "",
+                "pre_submit_values": [],
+                "submitted_values": [],
             })
         elif profile_kind == "login":
             base.update({
@@ -355,13 +444,32 @@ Remember to respond in the exact format: Thought / Action / Target
             url_match = re.search(r"url:\s*(\S+)", observed)
             if url_match:
                 current_url = url_match.group(1)
-            expected_form_name = self._clean_scenario_literal(
-                self._extract_scenario_expectations().get("form_name", "")
+            filled_values = self._extract_filled_form_values(f"{result_str}\n{result_for_llm}")
+            if filled_values and not verification_state.get("submit_action_seen"):
+                verification_state["pre_submit_values"] = self._merge_field_values(
+                    verification_state.get("pre_submit_values") or [],
+                    filled_values,
+                )
+                record_name = self._infer_record_name_from_values(filled_values)
+                if record_name and not verification_state.get("created_record_name"):
+                    verification_state["created_record_name"] = record_name
+            scenario_expectations = self._extract_scenario_expectations()
+            expected_record_name = self._clean_scenario_literal(
+                scenario_expectations.get("form_name", "")
+                or scenario_expectations.get("project_name", "")
+                or verification_state.get("created_record_name", "")
             ).lower()
 
+            # Generic detection of a creation/edit surface:
+            #  - URL signals (/new, /create, /builder, /edit), OR
+            #  - any visible labeled control marked required (label ending in '*'), OR
+            #  - the literal token "required" appears in the observation.
             creation_surface = (
                 bool(re.search(r"/new\b|/create\b|/builder\b|/edit\b", current_url))
-                or bool(re.search(r"form name|description|form type|publish form|required", observed))
+                or bool(re.search(
+                    r'(?:textbox|combobox|textarea)\s+"[^"]*\*[^"]*"|\brequired\b',
+                    observed,
+                ))
             )
             if creation_surface:
                 verification_state["creation_surface_seen"] = True
@@ -371,27 +479,34 @@ Remember to respond in the exact format: Thought / Action / Target
 
             if action_name == "browser_click":
                 click_text = json.dumps(action_input, ensure_ascii=False).lower() if action_input is not None else ""
-                clicked_submit_button = bool(re.search(
-                    r"getbyrole\('button', \{ name: '(publish form|save form|submit(?: form)?)'",
-                    observed,
-                ))
-                if any(token in click_text for token in ["publish", "save", "submit"]) or clicked_submit_button:
+                clicked_label = ""
+                if isinstance(action_input, dict):
+                    clicked_label = str(action_input.get("_visible_label") or "").lower()
+                submit_text = f"{click_text} {clicked_label}"
+                if self._looks_like_commit_click_text(submit_text):
                     verification_state["submit_action_seen"] = True
+                    if not verification_state.get("submitted_values"):
+                        verification_state["submitted_values"] = list(
+                            verification_state.get("pre_submit_values") or []
+                        )
 
             left_creation_surface = verification_state["creation_surface_seen"] and not creation_surface and bool(current_url)
-            created_name_visible = bool(expected_form_name and expected_form_name in observed)
+            created_name_visible = bool(expected_record_name and expected_record_name in observed)
             has_success_message = bool(re.search(
                 r"successfully\s+(?:created|published|saved|updated)|\b(?:published|saved|updated|completed)\b|confirmation",
                 observed,
             ))
             has_post_create_state = bool(re.search(
-                r"newly created|visible result|created form|published form|saved form",
+                r"newly created|visible result|created form|published form|saved form|created project|saved project|project details",
                 observed,
             )) or created_name_visible
             left_creation_surface_with_proof = bool(
                 left_creation_surface
-                and created_name_visible
-                and re.search(r"/forms\b", current_url)
+                and (
+                    created_name_visible
+                    or ActionExecutor._looks_like_collection_url(current_url)
+                    or ActionExecutor._looks_like_detail_url(current_url)
+                )
             )
             if verification_state["submit_action_seen"] and (
                 has_success_message
@@ -399,6 +514,17 @@ Remember to respond in the exact format: Thought / Action / Target
                 or left_creation_surface_with_proof
             ):
                 verification_state["post_submit_evidence_seen"] = True
+
+            scenario_requirements = self._create_post_submit_requirements(verification_state)
+            if scenario_requirements["required"]:
+                if verification_state.get("created_record_name") and not scenario_requirements.get("record_name"):
+                    scenario_requirements = dict(scenario_requirements)
+                    scenario_requirements["record_name"] = verification_state.get("created_record_name", "")
+                verification_state["post_submit_evidence_seen"] = self._create_post_submit_requirements_met(
+                    observed,
+                    current_url,
+                    scenario_requirements,
+                )
 
             return bool(
                 verification_state["creation_surface_seen"]
@@ -419,30 +545,457 @@ Remember to respond in the exact format: Thought / Action / Target
         return False
 
     @staticmethod
-    def _strict_done_status_text(verification_state: Dict[str, Any]) -> str:
-        profile_kind = verification_state.get("profile_kind", "generic")
-        if profile_kind == "purchase":
-            return (
-                "STRICT_DONE_STATUS: "
-                f"cart_page_seen={verification_state['cart_page_seen']}, "
-                f"added_to_cart_seen={verification_state['added_to_cart_seen']}, "
-                f"cart_item_seen={verification_state['cart_item_seen']}\n\n"
-            )
-        if profile_kind == "create":
-            return (
-                "STRICT_DONE_STATUS: "
-                f"creation_surface_seen={verification_state['creation_surface_seen']}, "
-                f"meaningful_input_seen={verification_state['meaningful_input_seen']}, "
-                f"submit_action_seen={verification_state['submit_action_seen']}, "
-                f"post_submit_evidence_seen={verification_state['post_submit_evidence_seen']}\n\n"
-            )
-        if profile_kind == "login":
-            return (
-                "STRICT_DONE_STATUS: "
-                f"auth_surface_seen={verification_state['auth_surface_seen']}, "
-                f"post_auth_state_seen={verification_state['post_auth_state_seen']}\n\n"
-            )
+    def _clean_verification_label(label: str) -> str:
+        label = re.sub(r"\s*\*\s*$", "", str(label or "").strip())
+        return " ".join(label.split())
+
+    @classmethod
+    def _extract_filled_form_values(cls, text: str) -> List[Dict[str, Any]]:
+        """Extract filled visible form values without binding to a specific domain."""
+        values: List[Dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for match in re.finditer(
+            r'(textbox|combobox|textarea)\s+"([^"]+)"[^\n]*?\bvalue="([^"]*)"',
+            str(text or ""),
+            flags=re.IGNORECASE,
+        ):
+            control_type = match.group(1).lower()
+            raw_label = match.group(2).strip()
+            value = match.group(3).strip()
+            label = cls._clean_verification_label(raw_label)
+            label_lower = label.lower()
+            value_lower = value.lower()
+            if not label or not value or value_lower in {"select an option", "none", "null"}:
+                continue
+            if any(token in label_lower for token in ("password", "search", "filter")):
+                continue
+            key = (label_lower, value_lower)
+            if key in seen:
+                continue
+            seen.add(key)
+            values.append({
+                "label": label,
+                "value": value,
+                "control_type": control_type,
+                "required": "*" in raw_label,
+            })
+        return values
+
+    @staticmethod
+    def _merge_field_values(
+        existing: List[Dict[str, Any]],
+        incoming: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        merged: Dict[str, Dict[str, Any]] = {}
+        for item in existing + incoming:
+            label = str(item.get("label") or "").strip()
+            value = str(item.get("value") or "").strip()
+            if not label or not value:
+                continue
+            key = label.lower()
+            merged[key] = {
+                "label": label,
+                "value": value,
+                "control_type": item.get("control_type", ""),
+                "required": bool(item.get("required")),
+            }
+        return list(merged.values())
+
+    @classmethod
+    def _infer_record_name_from_values(cls, values: List[Dict[str, Any]]) -> str:
+        for item in values:
+            label = str(item.get("label") or "").lower()
+            if re.search(r"\b(name|title)\b", label) and not re.search(r"\b(user|applicant|organisation|organization)\b", label):
+                return str(item.get("value") or "").strip()
         return ""
+
+    @staticmethod
+    def _looks_like_verification_field_label(label: str) -> bool:
+        """Avoid treating navigation labels and actions as saved-record fields."""
+        normalized = " ".join(str(label or "").strip().lower().split())
+        if not normalized:
+            return False
+        if normalized in {
+            "projects", "forms", "users", "home", "save", "submit", "publish",
+            "create", "create project", "create form", "cancel", "close", "back",
+        }:
+            return False
+        if re.search(r"\b(?:click|open|navigate|proceed|continue|visible|button|action)\b", normalized):
+            return False
+        return bool(re.search(
+            r"\b(?:name|title|type|status|round|organisation|organization|applicant|category|date|deadline|email|role|amount|price|number|id|reference|owner|assignee|department|frequency)\b",
+            normalized,
+        ))
+
+    @staticmethod
+    def _extract_scenario_verification_fields(scenario_text: str) -> List[Dict[str, Any]]:
+        """Extract generic success criteria such as '"Field" of Value'."""
+        fields: List[Dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        text = str(scenario_text or "")
+        patterns = [
+            r'["“]([^"”]+)["”]\s+(?:of|as|is|=|to)\s+(.+?)(?=\s+and\s+(?:an?\s+)?["“]|[.;\n]|$)',
+            r'\bselect(?:ing)?\s+(.+?)\s+(?:as|for)\s+(?:the\s+)?([A-Z][A-Za-z0-9 /&_-]{2,40})(?=[.;,\n]|$)',
+        ]
+        for pattern in patterns:
+            for match in re.finditer(pattern, text):
+                if pattern.startswith(r'\bselect'):
+                    value = " ".join(match.group(1).split()).strip(" .,:;\"'")
+                    label = " ".join(match.group(2).split()).strip(" :")
+                else:
+                    label = " ".join(match.group(1).split()).strip(" :")
+                    value = " ".join(match.group(2).split()).strip(" .,:;\"'")
+                if not label or not value:
+                    continue
+                if not PersonaAgent._looks_like_verification_field_label(label):
+                    continue
+                if len(value) > 80:
+                    value = re.split(r"\s+(?:and|then|before|after)\s+", value, maxsplit=1)[0].strip()
+                key = (label.lower(), value.lower())
+                if key in seen:
+                    continue
+                seen.add(key)
+                fields.append({"label": label, "value": value, "source": "scenario"})
+        return fields
+
+    def _create_post_submit_requirements(self, verification_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Infer generic post-submit verification requirements from scenario and persona."""
+        scenario = self.scenario or {}
+        text_parts: List[str] = []
+        for key in ("name", "objectif", "description"):
+            if scenario.get(key):
+                text_parts.append(str(scenario.get(key)))
+
+        key_actions = scenario.get("key_actions") or []
+        success_criteria = scenario.get("success_criteria") or []
+        if isinstance(key_actions, str):
+            key_actions = key_actions.splitlines()
+        if isinstance(success_criteria, str):
+            success_criteria = success_criteria.splitlines()
+        text_parts.extend(str(item) for item in key_actions if str(item).strip())
+        text_parts.extend(str(item) for item in success_criteria if str(item).strip())
+
+        scenario_text = " ".join(text_parts).lower()
+        scenario_text_original = " ".join(text_parts)
+        expectations = self._extract_scenario_expectations()
+        runtime_profile = self._persona_runtime_profile(self.user)
+        execution_policy = getattr(self, "_execution_policy", None) or self._persona_execution_policy(
+            self.user,
+            runtime_profile,
+            self.scenario,
+        )
+        verification_depth = execution_policy.get("verification_depth", "normal")
+        post_save_behavior = execution_policy.get("post_save_behavior", "list_then_details_if_needed")
+        thorough_persona = verification_depth == "deep" or post_save_behavior == "open_details_and_verify"
+        minimal_persona = verification_depth == "minimal" or post_save_behavior == "list_check_only"
+        submitted_values = list((verification_state or {}).get("submitted_values") or [])
+        record_name = (
+            expectations.get("project_name", "")
+            or expectations.get("form_name", "")
+            or (verification_state or {}).get("created_record_name", "")
+        )
+        field_checks = self._extract_scenario_verification_fields(scenario_text_original)
+
+        scenario_words = set(re.findall(r"[a-z0-9]+", scenario_text))
+        if not minimal_persona:
+            for item in submitted_values:
+                label = str(item.get("label") or "").strip()
+                value = str(item.get("value") or "").strip()
+                label_words = set(re.findall(r"[a-z0-9]+", label.lower()))
+                if not label or not value or not label_words:
+                    continue
+                if (
+                    self._looks_like_verification_field_label(label)
+                    and label_words.issubset(scenario_words)
+                    and not any(
+                    existing.get("label", "").lower() == label.lower()
+                    and existing.get("value", "").lower() == value.lower()
+                    for existing in field_checks
+                    )
+                ):
+                    field_checks.append({"label": label, "value": value, "source": "scenario"})
+
+        if thorough_persona and submitted_values:
+            for item in submitted_values:
+                label = str(item.get("label") or "").strip()
+                value = str(item.get("value") or "").strip()
+                label_lower = label.lower()
+                if not label or not value:
+                    continue
+                if label_lower in {"description"}:
+                    continue
+                if not self._looks_like_verification_field_label(label):
+                    continue
+                if not (item.get("required") or item.get("control_type") == "combobox" or re.search(r"\b(name|title)\b", label_lower)):
+                    continue
+                if not any(
+                    existing.get("label", "").lower() == label_lower
+                    and existing.get("value", "").lower() == value.lower()
+                    for existing in field_checks
+                ):
+                    field_checks.append({"label": label, "value": value, "source": "persona"})
+
+        requires_saved_record = bool(re.search(
+            r"\b(?:verify|check|confirm|ensure|review)\b|appears?\s+in\s+the\s+\w+\s+list|new\s+\w+\s+appears?|saved\s+\w+|created\s+\w+|associated|association|linked?",
+            scenario_text,
+        )) or thorough_persona
+        if minimal_persona and re.search(r"\bstatus\b.*\b(?:visible|displayed|screen)\b|\b(?:visible|displayed)\b.*\bstatus\b", scenario_text):
+            # A fast-path "status visible" assertion only needs post-save screen/list/detail evidence.
+            # It must not promote the run into field-by-field detail or Edit inspection.
+            field_checks = [
+                item for item in field_checks
+                if str(item.get("source") or "").lower() not in {"scenario", "persona"}
+            ]
+
+        return {
+            "required": bool(requires_saved_record or field_checks),
+            "record_name": record_name,
+            "project_name": expectations.get("project_name", "") or expectations.get("form_name", ""),
+            "field_checks": field_checks,
+            "submitted_values": submitted_values,
+            "requires_saved_record": requires_saved_record,
+            "thorough_persona": thorough_persona,
+            "minimal_persona": minimal_persona,
+            "verification_depth": verification_depth,
+            "post_save_behavior": post_save_behavior,
+            "detail_verification_required": thorough_persona and not minimal_persona,
+        }
+
+    @staticmethod
+    def _create_post_submit_requirements_met(
+        observed: str,
+        current_url: str,
+        requirements: Dict[str, Any],
+    ) -> bool:
+        """Check scenario-specific post-save evidence in the latest observation."""
+        if not requirements.get("required"):
+            return True
+
+        expected_name = str(
+            requirements.get("record_name")
+            or requirements.get("project_name")
+            or ""
+        ).strip().lower()
+        evidence = "\n".join(
+            line for line in observed.splitlines()
+            if not re.search(
+                r"\bfilter\s+|search\s+all\s+columns|sort\s+ascending|pin\s+column|\bcreate\s+\w+"
+                r"|typed confirmed|input value echo|post-save verification required|strict_done_status",
+                line,
+            )
+        )
+        evidence_lower = evidence.lower()
+        detail_evidence_lines = []
+        for line in evidence.splitlines():
+            line_lower = line.lower()
+            if re.search(
+                r"grid record open recovery|recovery result|visible data rows|data grid rows|\browtext\b",
+                line_lower,
+            ):
+                continue
+            detail_evidence_lines.append(line)
+        detail_evidence_lower = "\n".join(detail_evidence_lines).lower()
+        current_path = urlparse(current_url or "").path.lower()
+        detail_like_url = bool(
+            re.search(r"/(?:view|details?|edit)(?:/|$)", current_path)
+            or re.search(r"/[^/]+/[^/]{6,}/?$", current_path)
+        )
+        detail_like_observation = bool(re.search(
+            r"\b(?:page|screen|heading|title|section)\s*[:=-]?\s*[^\n]*(?:details?|overview|summary)\b"
+            r"|\b(?:record|project|item|form)\s+details\b"
+            r"|\bread-only inspection\b",
+            evidence_lower,
+        ))
+
+        if requirements.get("requires_saved_record"):
+            if expected_name and expected_name not in evidence_lower:
+                return False
+            if not expected_name and not re.search(
+                r"\b(details|view|saved|created|successfully|id|status)\b",
+                evidence_lower,
+            ):
+                return False
+
+        if requirements.get("detail_verification_required"):
+            if not (detail_like_url or detail_like_observation):
+                return False
+            if requirements.get("field_checks"):
+                for item in requirements.get("field_checks") or []:
+                    value = str(item.get("value") or "").strip().lower()
+                    if value and value not in detail_evidence_lower:
+                        return False
+
+        for item in requirements.get("field_checks") or []:
+            label = str(item.get("label") or "").strip().lower()
+            value = str(item.get("value") or "").strip().lower()
+            field_evidence = detail_evidence_lower if requirements.get("detail_verification_required") else evidence_lower
+            if value and value not in field_evidence:
+                return False
+            if label and label in field_evidence:
+                continue
+            if value:
+                continue
+            if label and label not in field_evidence:
+                return False
+
+        return True
+
+    @staticmethod
+    def _create_post_submit_guidance(requirements: Dict[str, Any]) -> str:
+        """Tell the agent exactly how to collect required post-save evidence."""
+        if not requirements.get("required"):
+            return ""
+
+        expected_name = str(
+            requirements.get("record_name")
+            or requirements.get("project_name")
+            or ""
+        ).strip()
+        required_checks = []
+        if requirements.get("requires_saved_record"):
+            if requirements.get("detail_verification_required"):
+                required_checks.append("the saved record detail page is opened and inspected")
+            else:
+                required_checks.append("the saved record is visible in the list or on a detail page")
+        for item in requirements.get("field_checks") or []:
+            label = str(item.get("label") or "").strip()
+            value = str(item.get("value") or "").strip()
+            if label and value:
+                required_checks.append(f"{label} = {value}")
+            elif label:
+                required_checks.append(label)
+
+        search_hint = ""
+        if expected_name:
+            search_hint = (
+                f' Search for "{expected_name}" using the visible global search or '
+                "the most relevant column filter if the row is not immediately visible."
+            )
+
+        checks_text = "; ".join(required_checks) if required_checks else "the requested saved-record details are visible"
+        persona_hint = ""
+        if requirements.get("detail_verification_required"):
+            persona_hint = (
+                " Because this run requires deep verification, list-row evidence alone is not enough. "
+                "Search or filter for the saved record, open its View/details page, and verify the important fields there before DONE. "
+                "The recovery row text is only navigation evidence, not final verification evidence. "
+                "If the details page hides the values, use Edit only as a read-only inspection fallback; do not change fields there."
+            )
+        elif requirements.get("minimal_persona"):
+            persona_hint = (
+                " Because this persona uses minimal verification, a visible success message or matching list row is enough "
+                "when it proves every requested success criterion."
+            )
+        if requirements.get("detail_verification_required"):
+            detail_instruction = "Open the saved record's View/detail page before DONE. "
+        elif requirements.get("minimal_persona"):
+            detail_instruction = (
+                "Do not open Edit or perform deep field inspection when a success state, matching list row, "
+                "or opened project page already proves the saved status. "
+            )
+        else:
+            detail_instruction = "If the list row does not show every required field, open the saved record's View/detail page. "
+        return (
+            "\n\nPOST-SAVE VERIFICATION REQUIRED: The save action has been attempted, but the scenario "
+            "still requires proof of the saved record. Do not start another create flow and do not close the browser yet."
+            f"{search_hint} Take a browser_snapshot after filtering or opening the record. "
+            f"{detail_instruction}"
+            f"{persona_hint} "
+            f"Do not answer DONE until this evidence is visible: {checks_text}."
+        )
+
+    @staticmethod
+    def _build_open_record_from_grid_script(record_name: str) -> str:
+        """Build a generic browser_evaluate function that opens a visible grid/list record."""
+        record_json = json.dumps(str(record_name or ""))
+        return f"""() => {{
+            const target = {record_json};
+            const norm = (value) => String(value || '')
+                .replace(/\\s+/g, ' ')
+                .trim()
+                .toLowerCase();
+            const targetNorm = norm(target);
+            const visible = (el) => {{
+                if (!el) return false;
+                const style = window.getComputedStyle(el);
+                const rect = el.getBoundingClientRect();
+                return style.display !== 'none'
+                    && style.visibility !== 'hidden'
+                    && Number(style.opacity || 1) !== 0
+                    && rect.width > 0
+                    && rect.height > 0;
+            }};
+            const labelOf = (el) => norm(
+                el.getAttribute('aria-label')
+                || el.getAttribute('title')
+                || el.innerText
+                || el.textContent
+                || ''
+            );
+            const rows = Array.from(document.querySelectorAll(
+                '[role="row"], .MuiDataGrid-row, tr, [data-rowindex]'
+            )).filter(visible);
+            const row = rows.find((candidate) => norm(candidate.innerText || candidate.textContent).includes(targetNorm));
+            if (!targetNorm) {{
+                return {{ opened: false, reason: 'missing record name' }};
+            }}
+            if (!row) {{
+                return {{
+                    opened: false,
+                    reason: 'record row not found',
+                    visibleRows: rows.slice(0, 5).map((candidate) => norm(candidate.innerText || candidate.textContent).slice(0, 160)),
+                }};
+            }}
+
+            row.scrollIntoView({{ block: 'center', inline: 'nearest' }});
+            const clickableSelector = [
+                'a[href]',
+                'button',
+                '[role="button"]',
+                '[aria-label]',
+                '[title]',
+                '[tabindex]:not([tabindex="-1"])'
+            ].join(',');
+            const clickables = Array.from(row.querySelectorAll(clickableSelector))
+                .filter(visible)
+                .filter((el) => {{
+                    const label = labelOf(el);
+                    const role = norm(el.getAttribute('role'));
+                    const type = norm(el.getAttribute('type'));
+                    return !/checkbox|radio/.test(role)
+                        && !/checkbox|radio/.test(type)
+                        && !/sort|filter|pin|clear/.test(label);
+                }});
+            const preferred = clickables.find((el) => /view|details?|open|edit/.test(labelOf(el)));
+            const linked = clickables.find((el) => el.tagName && el.tagName.toLowerCase() === 'a');
+            const anyClickable = preferred || linked || clickables[0];
+            if (anyClickable) {{
+                anyClickable.scrollIntoView({{ block: 'center', inline: 'center' }});
+                anyClickable.click();
+                return {{
+                    opened: true,
+                    method: preferred ? 'preferred row action' : linked ? 'row link' : 'first row action',
+                    actionLabel: labelOf(anyClickable).slice(0, 120),
+                    rowText: norm(row.innerText || row.textContent).slice(0, 240),
+                }};
+            }}
+
+            const cells = Array.from(row.querySelectorAll('[role="gridcell"], td, [data-field]')).filter(visible);
+            const nameCell = cells.find((cell) => norm(cell.innerText || cell.textContent).includes(targetNorm));
+            const targetCell = nameCell || cells.find((cell) => norm(cell.innerText || cell.textContent).length > 0) || row;
+            targetCell.scrollIntoView({{ block: 'center', inline: 'center' }});
+            targetCell.click();
+            targetCell.dispatchEvent(new MouseEvent('dblclick', {{ bubbles: true, cancelable: true, view: window }}));
+            return {{
+                opened: true,
+                method: nameCell ? 'record cell click/doubleclick' : 'row click/doubleclick',
+                rowText: norm(row.innerText || row.textContent).slice(0, 240),
+            }};
+        }}"""
+
+    @staticmethod
+    def _strict_done_status_text(verification_state: Dict[str, Any]) -> str:
+        return TraceFormatter._strict_done_status_text(verification_state)
     
     def _trim_history(self):
         
@@ -453,49 +1006,17 @@ Remember to respond in the exact format: Thought / Action / Target
     @staticmethod
     def _message_to_text(message: Any) -> str:
         """Flatten LangChain message content into plain text."""
-        content = getattr(message, "content", message)
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: List[str] = []
-            for item in content:
-                if isinstance(item, dict):
-                    if item.get("type") == "text":
-                        parts.append(str(item.get("text", "")))
-                    elif item.get("type") == "image_url":
-                        parts.append("[image]")
-                else:
-                    parts.append(str(item))
-            return "\n".join(part for part in parts if part)
-        return str(content)
+        return TraceFormatter._message_to_text(message)
 
     @staticmethod
     def _build_credentials_guidance(credentials: Dict[str, str]) -> str:
         """Build generic credential instructions for the MCP prompt."""
-        username = str(credentials.get("username") or "").strip()
-        password = str(credentials.get("password") or "").strip()
-        if not username or not password:
-            return ""
-
-        return (
-            "## LOGIN CREDENTIALS\n"
-            "Use these exact credentials if the site requires authentication.\n"
-            f"Username: {username}\n"
-            f"Password: {password}\n"
-            "Rules:\n"
-            "- Never invent credentials.\n"
-            "- Never register a new account.\n"
-            "- If you see a login or sign-in page, inspect it first with browser_snapshot before typing.\n"
-            "- Then use the exact credentials above in the visible username/email and password fields.\n\n"
-        )
+        return TraceFormatter._build_credentials_guidance(credentials)
 
     @classmethod
     def _resolve_forced_credentials(cls, credentials: Dict[str, str] | None) -> Dict[str, str]:
-        """Always provide the run with the explicit credentials configured for this agent."""
-        resolved = dict(credentials or {})
-        resolved["username"] = cls.FORCED_USERNAME
-        resolved["password"] = cls.FORCED_PASSWORD
-        return resolved
+        """Return the credentials provided by the current strategy/request."""
+        return dict(credentials or {})
 
     @staticmethod
     def _coerce_auth_text(
@@ -506,39 +1027,7 @@ Remember to respond in the exact format: Thought / Action / Target
         """
         Keep navigation LLM-driven, but force exact credentials whenever the agent types on an auth page.
         """
-        if not auth_surface_active or not isinstance(action_input, dict):
-            return action_input
-
-        username = str(credentials.get("username") or "").strip()
-        password = str(credentials.get("password") or "").strip()
-        if not username or not password:
-            return action_input
-
-        text = str(action_input.get("text") or "")
-        if not text:
-            return action_input
-
-        hint = " ".join(
-            str(action_input.get(key) or "").lower()
-            for key in ("target", "selector", "ref", "field", "name")
-        )
-
-        if "pass" in hint:
-            desired = password
-        elif any(token in hint for token in ("user", "email", "login", "identifier")):
-            desired = username
-        elif text == password:
-            desired = password
-        else:
-            # Default to username for single-field identity pages such as Cognito email entry.
-            desired = username
-
-        if text == desired:
-            return action_input
-
-        corrected = dict(action_input)
-        corrected["text"] = desired
-        return corrected
+        return ActionExecutor._coerce_auth_text(action_input, credentials, auth_surface_active)
 
     @staticmethod
     def _persona_runtime_profile(user: Dict[str, Any]) -> Dict[str, Any]:
@@ -570,6 +1059,8 @@ Remember to respond in the exact format: Thought / Action / Target
 
         return {
             "careful": careful,
+            "fast": fast,
+            "slow": slow,
             "impulsive": impulsive,
             "preferred_wait_seconds": preferred_wait,
             "consecutive_wait_limit": consecutive_wait_limit,
@@ -583,156 +1074,224 @@ Remember to respond in the exact format: Thought / Action / Target
         }
 
     @staticmethod
+    def _persona_execution_policy(
+        user: Dict[str, Any],
+        runtime_profile: Dict[str, Any],
+        scenario: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Derive behaviorally meaningful execution rules from persona traits and scenario wording."""
+        text = " ".join(
+            str(user.get(key) or "")
+            for key in (
+                "vitesse_navigation",
+                "style_navigation",
+                "tolerance_erreurs",
+                "description",
+                "goals",
+                "pain_points",
+                "comportement",
+                "behavior",
+            )
+        ).lower()
+        normalized = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+        scenario_text_parts: List[str] = []
+        if isinstance(scenario, dict):
+            for key in ("name", "objectif", "description"):
+                if scenario.get(key):
+                    scenario_text_parts.append(str(scenario.get(key)))
+            for key in ("key_actions", "success_criteria"):
+                value = scenario.get(key) or []
+                if isinstance(value, str):
+                    scenario_text_parts.append(value)
+                else:
+                    scenario_text_parts.extend(str(item) for item in value if str(item).strip())
+        scenario_text = " ".join(scenario_text_parts).lower()
+        normalized_scenario = unicodedata.normalize("NFKD", scenario_text).encode("ascii", "ignore").decode("ascii")
+        user_required_actions = bool(
+            isinstance(scenario, dict)
+            and (
+                scenario.get("actions_are_required")
+                or str(scenario.get("source") or "").strip().lower() in {"user_actions", "manual_actions"}
+            )
+        )
+
+        careful_tokens = (
+            "prudent",
+            "careful",
+            "cautious",
+            "verif",
+            "review",
+            "controle",
+            "meticul",
+            "detail",
+            "precis",
+            "faible",
+            "low",
+            "lent",
+            "lente",
+            "slow",
+        )
+        scenario_deep_tokens = (
+            "carefully review",
+            "careful review",
+            "checking for accuracy",
+            "check for accuracy",
+            "final review",
+            "deliberately",
+            "inspect",
+            "record displays",
+            "record display",
+            "details page",
+            "detail page",
+            "view/details",
+            "saved values",
+            "verify its display",
+            "classification fields",
+            "all required fields",
+            "linked to",
+            "correctly linked",
+        )
+        fast_tokens = (
+            "rapide",
+            "fast",
+            "quick",
+            "impuls",
+            "shortcut",
+            "direct",
+            "press",
+            "rush",
+        )
+
+        prefix_tokens = ("verif", "meticul", "impuls")
+        careful_score = sum(
+            1 for token in careful_tokens
+            if PersonaAgent._contains_term(normalized, token, prefix=token in prefix_tokens)
+        )
+        scenario_careful_score = sum(
+            1 for token in careful_tokens
+            if PersonaAgent._contains_term(normalized_scenario, token, prefix=token in prefix_tokens)
+        )
+        fast_scenario = any(
+            PersonaAgent._contains_term(normalized_scenario, token)
+            for token in (
+                "fast-path",
+                "fast path",
+                "immediately",
+                "directly",
+                "quickly",
+                "shortest valid path",
+            )
+        )
+        scenario_requires_detail = any(
+            PersonaAgent._contains_term(normalized_scenario, token)
+            for token in scenario_deep_tokens
+        )
+        fast_score = sum(
+            1 for token in fast_tokens
+            if PersonaAgent._contains_term(normalized, token, prefix=token in prefix_tokens)
+        )
+        if runtime_profile.get("careful"):
+            careful_score += 2
+        if runtime_profile.get("slow"):
+            careful_score += 1
+        if runtime_profile.get("impulsive"):
+            fast_score += 2
+        if PersonaAgent._contains_any_term(normalized, ("rapide", "fast", "quick", "direct")):
+            fast_score += 2
+
+        if scenario_requires_detail:
+            careful_score += 3
+        elif scenario_careful_score >= 2:
+            careful_score += 1
+
+        fast_persona = bool(fast_score >= 2 or runtime_profile.get("impulsive") or fast_scenario)
+        if fast_persona and not scenario_requires_detail:
+            return {
+                "pace": "fast",
+                "verification_depth": "minimal",
+                "post_save_behavior": "list_check_only",
+                "review_before_submit": False,
+                "max_extra_verification_steps": 1,
+                "scenario_actions_required": user_required_actions,
+                "behavior_summary": (
+                    "The persona should complete the same objective with the shortest valid path. "
+                    "When a success state, detail URL, or matching list row proves the save/status, do not open details or edit."
+                ),
+            }
+
+        if scenario_requires_detail or careful_score >= fast_score + 1:
+            return {
+                "pace": "slow",
+                "verification_depth": "deep",
+                "post_save_behavior": "open_details_and_verify",
+                "review_before_submit": True,
+                "max_extra_verification_steps": 4,
+                "scenario_actions_required": user_required_actions,
+                "behavior_summary": (
+                    "The persona should trade speed for certainty: review important inputs, "
+                    "then inspect the saved record details before finishing."
+                    if not scenario_requires_detail else
+                    "The scenario explicitly asks for careful review or record-level displayed fields, "
+                    "so the saved record must be opened and inspected before finishing."
+                ),
+            }
+
+        if fast_score >= careful_score + 1:
+            return {
+                "pace": "fast",
+                "verification_depth": "minimal",
+                "post_save_behavior": "list_check_only",
+                "review_before_submit": False,
+                "max_extra_verification_steps": 1,
+                "scenario_actions_required": user_required_actions,
+                "behavior_summary": (
+                    "The persona should complete the same objective with the shortest valid path "
+                    "and avoid optional detail inspection when list evidence is enough."
+                ),
+            }
+
+        return {
+            "pace": "balanced",
+            "verification_depth": "normal",
+            "post_save_behavior": "list_then_details_if_needed",
+            "review_before_submit": False,
+            "max_extra_verification_steps": 2,
+            "scenario_actions_required": user_required_actions,
+            "behavior_summary": (
+                "The persona should verify the saved result, but only open details when the list "
+                "or success message does not prove the requested criteria."
+            ),
+        }
+
+    @staticmethod
     def _looks_like_auth_surface(text: str) -> bool:
         """Heuristic detector for login/authentication screens."""
-        if not text:
-            return False
-        lowered = text.lower()
-        auth_markers = (
-            "sign-in",
-            "signin",
-            "sign in",
-            "log in",
-            "login",
-            "password",
-            "username",
-            "email address",
-            "oauth",
-            "cognito",
-            "verify your identity",
-            "enter your email",
-        )
-        return any(marker in lowered for marker in auth_markers)
+        return DOMParser._looks_like_auth_surface(text)
 
     @staticmethod
     def _extract_auth_flow_state(text: str) -> Dict[str, Any]:
         """Infer whether an auth page is on identity step or password step."""
-        if not text:
-            return {
-                "has_identity_input": False,
-                "has_password_input": False,
-                "continue_ref": None,
-            }
-
-        lowered = text.lower()
-        has_identity_input = any(marker in lowered for marker in [
-            'textbox "email address"',
-            'textbox "username"',
-            "email address",
-            "username",
-            "sign in",
-        ])
-        has_password_input = any(marker in lowered for marker in [
-            'textbox "password"',
-            'input "password"',
-            "password ref=",
-            "enter your password",
-        ])
-        continue_match = re.search(
-            r'button "(next|continue|sign in|login|log in)" \[ref=(e\d+)\]',
-            text,
-            flags=re.IGNORECASE,
-        )
-        continue_ref = continue_match.group(2) if continue_match else None
-
-        return {
-            "has_identity_input": has_identity_input,
-            "has_password_input": has_password_input,
-            "continue_ref": continue_ref,
-        }
+        return DOMParser._extract_auth_flow_state(text)
 
     @staticmethod
     def _auth_identity_value_present(text: str, username: str = "") -> bool:
         """Detect when the identity/email step already contains a typed value."""
-        if not text:
-            return False
-
-        lowered = text.lower()
-        normalized_username = " ".join(str(username or "").strip().lower().split())
-        if normalized_username and normalized_username in lowered:
-            return True
-
-        if re.search(r'textbox\s+"email address"[^\n]*\n(?:\s+- .*\n)*\s+- text:\s*\S+', text, flags=re.IGNORECASE):
-            return True
-        if re.search(r'textbox\s+"username"[^\n]*\n(?:\s+- .*\n)*\s+- text:\s*\S+', text, flags=re.IGNORECASE):
-            return True
-        if re.search(r'\bemail address\b.*\btext:\s*\S+', text, flags=re.IGNORECASE | re.DOTALL):
-            return True
-        return False
+        return DOMParser._auth_identity_value_present(text, username)
 
     @staticmethod
     def _extract_repeated_click_ref(steps: List[Dict[str, Any]], window: int = 3) -> str:
         """Return a repeated click ref when recent steps are the same click with no progress."""
-        if len(steps) < window:
-            return ""
-        recent = steps[-window:]
-        if not all(step.get("action") == "browser_click" for step in recent):
-            return ""
-
-        refs: List[str] = []
-        previews: List[str] = []
-        for step in recent:
-            raw_input = step.get("input") or {}
-            if isinstance(raw_input, dict):
-                refs.append(str(raw_input.get("ref") or raw_input.get("target") or "").strip())
-            else:
-                refs.append("")
-            previews.append(str(step.get("result_preview") or "").strip())
-
-        repeated_ref = refs[0] if refs and refs[0] and all(ref == refs[0] for ref in refs) else ""
-        unchanged_state = len(set(previews)) == 1 if previews else False
-        return repeated_ref if repeated_ref and unchanged_state else ""
+        return ActionExecutor._extract_repeated_click_ref(steps, window)
 
     @staticmethod
     def _extract_repeated_click_ref_loose(steps: List[Dict[str, Any]], window: int = 4) -> str:
         """Detect repeated clicks on the same ref even when timestamps make previews differ slightly."""
-        if len(steps) < window:
-            return ""
-        recent = steps[-window:]
-        if not all(step.get("action") == "browser_click" for step in recent):
-            return ""
-
-        refs: List[str] = []
-        for step in recent:
-            raw_input = step.get("input") or {}
-            if isinstance(raw_input, dict):
-                refs.append(str(raw_input.get("ref") or raw_input.get("target") or "").strip())
-            else:
-                refs.append("")
-
-        repeated_ref = refs[0] if refs and refs[0] and all(ref == refs[0] for ref in refs) else ""
-        return repeated_ref
+        return ActionExecutor._extract_repeated_click_ref_loose(steps, window)
 
     @staticmethod
     def _extract_creation_flow_oscillation(steps: List[Dict[str, Any]], window: int = 6) -> bool:
         """Detect bouncing between list and creation pages instead of progressing inside the builder."""
-        if len(steps) < 4:
-            return False
-
-        recent = steps[-window:]
-        click_steps = [step for step in recent if step.get("action") == "browser_click"]
-        if len(click_steps) < 4:
-            return False
-
-        urls: List[str] = []
-        for step in click_steps[-4:]:
-            preview = str(step.get("result_preview") or "").lower()
-            match = re.search(r"page url:\s*(\S+)", preview)
-            if not match:
-                return False
-            urls.append(match.group(1))
-
-        if len(urls) < 4:
-            return False
-
-        list_like = ["/forms\n" in url or url.rstrip().endswith("/forms") for url in urls]
-        create_like = ["/forms/new" in url for url in urls]
-        oscillates = (
-            list_like[0] and create_like[1] and list_like[2] and create_like[3]
-        ) or (
-            create_like[0] and list_like[1] and create_like[2] and list_like[3]
-        )
-        return oscillates
+        return ActionExecutor._extract_creation_flow_oscillation(steps, window)
 
     def _compact_mcp_messages(self, messages: List[Any], system_msg: SystemMessage) -> List[Any]:
         """Shrink MCP conversation history to recover from context overflows."""
@@ -754,224 +1313,77 @@ Remember to respond in the exact format: Thought / Action / Target
     @staticmethod
     def _result_contains_snapshot(result_text: str) -> bool:
         """Detect MCP results that already contain page/snapshot state worth compressing."""
-        if not result_text:
-            return False
-        return (
-            "### Snapshot" in result_text
-            or "Page URL:" in result_text
-            or result_text.startswith("URL:")
-        )
+        return DOMParser._result_contains_snapshot(result_text)
 
     @staticmethod
     def _extract_visible_ref_labels(text: str) -> Dict[str, str]:
         """Extract a best-effort ref -> visible label map from MCP observations."""
-        labels: Dict[str, str] = {}
-        if not text:
-            return labels
-
-        for line in text.splitlines():
-            line = line.strip()
-            summary_match = re.match(r"-\s+(.+?)\s+ref=(e\d+)\b", line)
-            if summary_match:
-                label = summary_match.group(1).strip()
-                ref = summary_match.group(2).strip()
-                if label and ref and ref not in labels:
-                    labels[ref] = label
-
-        yaml_pattern = re.compile(
-            r'(?:button|textbox|combobox|link|option)\s+"([^"]+)"[^\n]*?\[ref=(e\d+)\]',
-            flags=re.IGNORECASE,
-        )
-        for match in yaml_pattern.finditer(text):
-            label = match.group(1).strip()
-            ref = match.group(2).strip()
-            if label and ref and ref not in labels:
-                labels[ref] = label
-
-        return labels
+        return DOMParser._extract_visible_ref_labels(text)
 
     @staticmethod
     def _extract_required_form_field_labels(text: str) -> List[str]:
         """Extract visible required field labels from snapshot/summary text."""
-        if not text:
-            return []
-
-        labels: List[str] = []
-        patterns = [
-            r'(?:textbox|combobox)\s+"([^"]*\*[^"]*)"',
-            r'-\s+(?:textbox|combobox)\s+"([^"]*\*[^"]*)"\s+ref=',
-        ]
-        for pattern in patterns:
-            for match in re.findall(pattern, text, flags=re.IGNORECASE):
-                label = " ".join(str(match).split()).strip()
-                if label and label not in labels:
-                    labels.append(label)
-        return labels
+        return DOMParser._extract_required_form_field_labels(text)
 
     @staticmethod
     def _extract_labeled_field_refs(text: str) -> Dict[str, str]:
         """Extract visible required/non-required textbox/combobox labels to refs."""
-        refs: Dict[str, str] = {}
-        if not text:
-            return refs
-
-        patterns = [
-            re.compile(
-                r'(?:textbox|combobox)\s+"([^"]+)"[^\n]*?\[ref=(e\d+)\]',
-                flags=re.IGNORECASE,
-            ),
-            re.compile(
-                r'-\s+(?:textbox|combobox)\s+"([^"]+)"\s+ref=(e\d+)\b',
-                flags=re.IGNORECASE,
-            ),
-        ]
-        for pattern in patterns:
-            for match in pattern.finditer(text):
-                label = " ".join(match.group(1).split()).strip()
-                ref = match.group(2).strip()
-                if label and ref and label not in refs:
-                    refs[label] = ref
-        return refs
+        return DOMParser._extract_labeled_field_refs(text)
 
     @staticmethod
     def _extract_named_items(text: str, item_type: str) -> List[str]:
         """Extract visible labels for a given UI item type from snapshot/summary text."""
-        if not text:
-            return []
-
-        escaped = re.escape(item_type)
-        items: List[str] = []
-        patterns = [
-            re.compile(rf'(?:^|\n)-\s+{escaped}\s+"([^"]+)"\s+ref=', flags=re.IGNORECASE),
-            re.compile(rf'{escaped}\s+"([^"]+)"[^\n]*?\[ref=e\d+\]', flags=re.IGNORECASE),
-        ]
-        for pattern in patterns:
-            for match in pattern.findall(text):
-                label = " ".join(str(match).split()).strip()
-                if label and label not in items:
-                    items.append(label)
-        return items
+        return DOMParser._extract_named_items(text, item_type)
 
     @classmethod
     def _extract_visible_buttons(cls, text: str) -> List[str]:
         """Extract visible button labels from snapshot/summary text."""
-        return cls._extract_named_items(text, "button")
+        return DOMParser._extract_visible_buttons(text)
 
     @classmethod
     def _extract_visible_links(cls, text: str) -> List[str]:
         """Extract visible link labels from snapshot/summary text."""
-        return cls._extract_named_items(text, "link")
+        return DOMParser._extract_visible_links(text)
 
     @classmethod
     def _extract_visible_form_controls(cls, text: str) -> List[str]:
         """Extract visible textboxes and comboboxes from snapshot/summary text."""
-        controls: List[str] = []
-        for item_type in ("textbox", "combobox"):
-            for label in cls._extract_named_items(text, item_type):
-                entry = f"{item_type}: {label}"
-                if entry not in controls:
-                    controls.append(entry)
-        return controls
+        return DOMParser._extract_visible_form_controls(text)
 
     @classmethod
     def _extract_visible_options(cls, text: str) -> List[str]:
         """Extract currently visible dropdown/list option labels."""
-        return cls._extract_named_items(text, "option")
+        return DOMParser._extract_visible_options(text)
 
     @staticmethod
     def _extract_page_url(text: str) -> str:
         """Extract the current page URL from observation text when present."""
-        if not text:
-            return ""
-        match = re.search(r'(?:Page URL:|^URL:)\s*(\S+)', text, flags=re.IGNORECASE | re.MULTILINE)
-        return match.group(1).strip() if match else ""
+        return DOMParser._extract_page_url(text)
 
     @staticmethod
     def _extract_page_title(text: str) -> str:
         """Extract the current page title from observation text when present."""
-        if not text:
-            return ""
-        match = re.search(r'(?:Page Title:|^Title:)\s*(.+)$', text, flags=re.IGNORECASE | re.MULTILINE)
-        return " ".join(match.group(1).split()).strip() if match else ""
+        return DOMParser._extract_page_title(text)
 
     @classmethod
     def _build_structured_ui_state(cls, text: str) -> str:
         """Build a compact structured UI summary to help the LLM reason from facts."""
-        if not text:
-            return ""
-
-        url = cls._extract_page_url(text)
-        title = cls._extract_page_title(text)
-        buttons = cls._extract_visible_buttons(text)
-        links = cls._extract_visible_links(text)
-        controls = cls._extract_visible_form_controls(text)
-        options = cls._extract_visible_options(text)
-        required_fields = cls._extract_required_form_field_labels(text)
-        builder_markers = cls._builder_content_added_markers(text)
-
-        lines = ["STRUCTURED UI STATE:"]
-        if url:
-            lines.append(f"- URL: {url}")
-        if title:
-            lines.append(f"- Title: {title}")
-        if required_fields:
-            lines.append(f"- Required fields: {', '.join(required_fields[:6])}")
-        if controls:
-            lines.append(f"- Visible form controls: {', '.join(controls[:8])}")
-        if options:
-            lines.append(f"- Open options: {', '.join(options[:8])}")
-        if buttons:
-            lines.append(f"- Visible buttons: {', '.join(buttons[:8])}")
-        if links:
-            lines.append(f"- Visible links: {', '.join(links[:8])}")
-        if builder_markers:
-            lines.append(f"- Builder item controls visible: {', '.join(builder_markers[:6])}")
-        if any(cls._looks_like_builder_palette_label(button) for button in buttons):
-            lines.append("- Builder palette present: yes")
-        if re.search(r'\b(sign in|enter your password|forgot your password)\b', text, flags=re.IGNORECASE):
-            lines.append("- Authentication surface visible: yes")
-
-        return "\n".join(lines) if len(lines) > 1 else ""
+        return DOMParser._build_structured_ui_state(text)
 
     @staticmethod
     def _observation_is_option_only(text: str) -> bool:
         """Detect when the current observation is mostly an open option list, not the full form."""
-        if not text:
-            return False
-
-        has_options = bool(PersonaAgent._extract_visible_options(text))
-        has_controls = bool(PersonaAgent._extract_visible_form_controls(text))
-        has_required = bool(PersonaAgent._extract_required_form_field_labels(text))
-        return has_options and not has_controls and not has_required
+        return DOMParser._observation_is_option_only(text)
 
     @staticmethod
     def _clean_scenario_literal(value: str) -> str:
         """Normalize a scenario-provided literal while preserving the intended visible value."""
-        cleaned = " ".join(str(value or "").strip().split()).strip()
-        if not cleaned:
-            return ""
-        cleaned = cleaned.strip("\"'")
-        cleaned = re.sub(r"[. ]+$", "", cleaned).strip()
-        return cleaned
+        return DOMParser._clean_scenario_literal(value)
 
     @staticmethod
     def _is_generic_scenario_choice(value: str) -> bool:
         """Ignore scenario placeholders that are not real visible labels or values."""
-        normalized = " ".join(str(value or "").lower().split()).strip(" .")
-        if not normalized:
-            return True
-        generic_phrases = (
-            "one of the visible options",
-            "a visible option",
-            "the visible option",
-            "one visible option",
-            "visible option",
-            "the required details",
-            "required information",
-            "form content",
-            "a visible builder control",
-        )
-        return normalized in generic_phrases
+        return DOMParser._is_generic_scenario_choice(value)
 
     def _extract_scenario_expectations(self) -> Dict[str, str]:
         """Extract exact field values and component names from scenario key actions."""
@@ -982,6 +1394,16 @@ Remember to respond in the exact format: Thought / Action / Target
 
         patterns = [
             ("form_name", r"enter\s+(.+?)\s+in\s+the\s+form\s+name\s*\*\s+field"),
+            ("project_name", r"project\s+details\s+including\s+name\s+(.+?)(?:,|\s+type\b|\s+and\b|$)"),
+            ("project_name", r"enter\s+(.+?)\s+in\s+the\s+project\s+name\s*\*\s+field"),
+            ("application_type", r"application\s+type(?:\"?\s+of)?\s+([A-Za-z][A-Za-z\s-]+?)(?:\.|,|\s+and\b|$)"),
+            ("application_type", r"select\s+(.+?)\s+for\s+application\s+type"),
+            ("organisation_type", r"organisation\s+type(?:\"?\s+of)?\s+([A-Za-z][A-Za-z\s-]+?)(?:\.|,|\s+and\b|$)"),
+            ("organisation_type", r"organization\s+type(?:\"?\s+of)?\s+([A-Za-z][A-Za-z\s-]+?)(?:\.|,|\s+and\b|$)"),
+            ("organisation_type", r"select\s+(.+?)\s+for\s+organisation\s+type"),
+            ("organisation_type", r"select\s+(.+?)\s+for\s+organization\s+type"),
+            ("funding_round", r"funding\s+round(?:\s+link)?\s+(?:is|of|as|to)\s+(.+?)(?:\.|,|$)"),
+            ("funding_round", r"select(?:ing)?\s+(.+?)\s+(?:as|for)\s+.*funding\s+round"),
             ("description", r"enter\s+(.+?)\s+in\s+the\s+description\s+field"),
             ("form_type", r"choose\s+(.+?)\s+in\s+the\s+visible\s+form\s+type\s*\*\s+field"),
             ("frequency", r"if\s+frequency\s*\*\s+appears,\s+choose\s+(.+?)\s+in\s+that\s+field"),
@@ -1000,7 +1422,16 @@ Remember to respond in the exact format: Thought / Action / Target
                 match = re.search(pattern, action_text, flags=re.IGNORECASE)
                 if match:
                     literal = self._clean_scenario_literal(match.group(1))
-                    if key in {"form_type", "frequency", "mr_type", "builder_component", "submit_action"} and self._is_generic_scenario_choice(literal):
+                    if key in {
+                        "form_type",
+                        "frequency",
+                        "mr_type",
+                        "builder_component",
+                        "submit_action",
+                        "application_type",
+                        "organisation_type",
+                        "funding_round",
+                    } and self._is_generic_scenario_choice(literal):
                         continue
                     expectations[key] = literal
 
@@ -1009,243 +1440,55 @@ Remember to respond in the exact format: Thought / Action / Target
     @staticmethod
     def _scenario_expected_text_for_label(label: str, expectations: Dict[str, str]) -> str:
         """Map visible field labels to exact scenario text values."""
-        normalized = " ".join(str(label or "").lower().split())
-        if "form name" in normalized:
-            return expectations.get("form_name", "")
-        if "description" in normalized:
-            return expectations.get("description", "")
-        return ""
+        return DOMParser._scenario_expected_text_for_label(label, expectations)
 
     @staticmethod
     def _scenario_expected_option_for_label(label: str, expectations: Dict[str, str]) -> str:
         """Map visible combobox labels to exact scenario option values."""
-        normalized = " ".join(str(label or "").lower().split())
-        if "form type" in normalized:
-            return expectations.get("form_type", "")
-        if "frequency" in normalized:
-            return expectations.get("frequency", "")
-        if "m&r type" in normalized or "m r type" in normalized:
-            return expectations.get("mr_type", "")
-        return ""
+        return DOMParser._scenario_expected_option_for_label(label, expectations)
 
     @staticmethod
     def _find_visible_ref_by_label(ref_labels: Dict[str, str], expected_label: str) -> str:
         """Find the best visible ref whose label matches the expected label text."""
-        expected_norm = " ".join(str(expected_label or "").lower().split()).strip()
-        if not expected_norm:
-            return ""
-
-        exact_match = ""
-        partial_match = ""
-        for ref, label in ref_labels.items():
-            label_norm = " ".join(str(label or "").lower().split()).strip()
-            if not label_norm:
-                continue
-            if label_norm == expected_norm:
-                exact_match = ref
-                break
-            if expected_norm in label_norm or label_norm in expected_norm:
-                partial_match = partial_match or ref
-        return exact_match or partial_match
+        return DOMParser._find_visible_ref_by_label(ref_labels, expected_label)
 
     @staticmethod
     def _looks_like_builder_palette_label(label: str) -> bool:
         """Detect builder palette cards/buttons that add components rather than accept text."""
-        normalized = str(label or "").strip().lower()
-        if not normalized:
-            return False
-        palette_markers = (
-            "text input",
-            "paragraph input",
-            "number input",
-            "date picker",
-            "date input",
-            "checkbox",
-            "radio",
-            "select",
-            "dropdown",
-            "form step",
-            "form section",
-            "single line text",
-            "multi-line text",
-            "numeric input",
-            "collapsible section",
-        )
-        return any(marker in normalized for marker in palette_markers)
+        return DOMParser._looks_like_builder_palette_label(label)
 
     @staticmethod
     def _builder_content_added_markers(text: str) -> List[str]:
         """Return visible markers that strongly suggest a builder field/section was added."""
-        if not text:
-            return []
-
-        markers: List[str] = []
-        for marker in ("Move up", "Move down", "Settings", "Delete"):
-            if re.search(rf"\b{re.escape(marker)}\b", text, flags=re.IGNORECASE):
-                markers.append(marker)
-        return markers
+        return DOMParser._builder_content_added_markers(text)
 
     @staticmethod
     def _looks_like_publish_label(label: str) -> bool:
         """Detect finish/commit actions that should be gated when the builder is incomplete."""
-        normalized = str(label or "").strip().lower()
-        if not normalized:
-            return False
-        return any(token in normalized for token in ("publish", "save", "submit", "create"))
+        return DOMParser._looks_like_publish_label(label)
 
     @staticmethod
     def _normalize_visible_option_label(label: str) -> str:
         """Normalize option labels so fuzzy matching works for custom comboboxes."""
-        normalized = re.sub(r"[^a-z0-9]+", " ", str(label or "").lower()).strip()
-        return " ".join(normalized.split())
+        return DOMParser._normalize_visible_option_label(label)
 
     @staticmethod
-    def _extract_option_refs_from_text(text: str) -> set[str]:
+    def _extract_option_refs_from_text(text: str) -> "set[str]":
         """Extract visible custom-dropdown option refs from observation text."""
-        if not text:
-            return set()
-        option_refs = set(
-            re.findall(r'-\s+option\s+"[^"]+"\s+ref=(e\d+)', text, flags=re.IGNORECASE)
-        )
-        option_refs.update(
-            re.findall(
-                r'option\s+"[^"]+"[^\n]*?\[ref=(e\d+)\]',
-                text,
-                flags=re.IGNORECASE,
-            )
-        )
-        return {ref for ref in option_refs if ref}
+        return DOMParser._extract_option_refs_from_text(text)
 
     @staticmethod
     def _sanitize_react_output(text: str) -> str:
         """Drop non-ReAct garbage lines once structured output begins."""
-        if not isinstance(text, str):
-            return str(text)
-
-        lines = text.splitlines()
-        cleaned_lines: List[str] = []
-        structured_started = False
-
-        for line in lines:
-            stripped = line.strip()
-            upper = stripped.upper()
-
-            # Normalize case variations: "Thought:" → "THOUGHT:", "Action:" → "ACTION:"
-            if upper.startswith("THOUGHT:"):
-                stripped = "THOUGHT:" + (stripped[8:] if len(stripped) > 8 else "")
-            elif upper.startswith("ACTION:") and not upper.startswith("ACTION_INPUT:"):
-                stripped = "ACTION:" + (stripped[7:] if len(stripped) > 7 else "")
-            elif upper.startswith("ACTION_INPUT:"):
-                stripped = "ACTION_INPUT:" + (stripped[13:] if len(stripped) > 13 else "")
-
-            upper = stripped.upper()
-            is_structured = (
-                upper.startswith("THOUGHT:")
-                or (upper.startswith("ACTION:") and not upper.startswith("ACTION_INPUT:"))
-                or upper.startswith("ACTION_INPUT:")
-                or stripped.upper() == "DONE"
-            )
-
-            if is_structured:
-                cleaned_lines.append(stripped)
-                structured_started = True
-                continue
-
-            # Ignore trailing garbage (e.g., random tokens) after structured block starts.
-            if structured_started and stripped:
-                continue
-
-            if not structured_started and stripped:
-                cleaned_lines.append(stripped)
-
-        sanitized = "\n".join(cleaned_lines).strip()
-        return sanitized if sanitized else text.strip()
+        return ActionExecutor._sanitize_react_output(text)
 
     @staticmethod
     def _extract_first_action(
         ai_text: str,
         tool_names: List[str],
-    ) -> tuple[Optional[str], Dict[str, Any]]:
+    ) -> "tuple[Optional[str], Dict[str, Any]]":
         """Extract and normalize the first ACTION/ACTION_INPUT block."""
-        action_name: Optional[str] = None
-        action_input: Dict[str, Any] = {}
-
-        # Handle empty or whitespace-only responses
-        if not ai_text or not ai_text.strip():
-            return None, {}
-
-        for line in ai_text.split("\n"):
-            stripped = line.strip()
-            upper = stripped.upper()
-
-            if upper.startswith("ACTION:") and not upper.startswith("ACTION_INPUT:"):
-                if action_name is None:
-                    raw_action = stripped.split(":", 1)[1].strip().strip("`\"' ")
-                    if raw_action.startswith("{") and raw_action.endswith("}"):
-                        try:
-                            parsed_action = json.loads(raw_action)
-                            if isinstance(parsed_action, dict):
-                                nested_action = (
-                                    parsed_action.get("tool")
-                                    or parsed_action.get("action")
-                                    or parsed_action.get("name")
-                                )
-                                nested_input = (
-                                    parsed_action.get("action_input")
-                                    or parsed_action.get("input")
-                                    or parsed_action.get("args")
-                                )
-                                if isinstance(nested_action, str) and nested_action.strip():
-                                    action_name = nested_action.strip()
-                                if isinstance(nested_input, dict):
-                                    action_input = nested_input
-                                continue
-                        except Exception:
-                            pass
-                    # Normalize punctuation noise such as "browser_click."
-                    normalized = re.sub(r"[^a-zA-Z0-9_]+$", "", raw_action)
-                    # Filter out common junk values from model outputs
-                    if normalized and normalized.lower() not in ("none", "nnone", "", "nan", "null"):
-                        action_name = normalized
-            elif upper.startswith("ACTION_INPUT:"):
-                if action_name and not action_input:
-                    raw_input = stripped.split(":", 1)[1].strip()
-                    json_match = re.search(r"\{.*\}", raw_input)
-                    if json_match:
-                        raw_input = json_match.group(0)
-                    try:
-                        parsed = json.loads(raw_input)
-                        if isinstance(parsed, dict):
-                            action_input = parsed
-                        elif isinstance(parsed, str):
-                            action_input = {"url": parsed}
-                    except Exception:
-                        if raw_input.startswith(('"', "'")):
-                            action_input = {"url": raw_input.strip('"\' ')}
-
-        if not action_name:
-            for tool_name in tool_names:
-                if re.search(rf"\b{re.escape(tool_name)}\b", ai_text or "", re.IGNORECASE):
-                    action_name = tool_name
-                    break
-
-        if action_name:
-            lowered = action_name.lower()
-            for tool_name in tool_names:
-                if tool_name.lower() == lowered:
-                    action_name = tool_name
-                    break
-
-        # Auto-correct browser_select_option schema mismatches from model output.
-        if action_name == "browser_select_option" and "value" in action_input:
-            action_input["values"] = [action_input.pop("value")]
-        if action_name == "browser_select_option" and "target" not in action_input:
-            if "ref" in action_input:
-                action_input["target"] = action_input["ref"]
-            elif "selector" in action_input:
-                action_input["target"] = action_input["selector"]
-
-        return action_name, action_input
+        return ActionExecutor._extract_first_action(ai_text, tool_names)
     
     def decide(self, page_content: str, page_url: str, step: int) -> Dict[str, str]:
         
@@ -1266,9 +1509,28 @@ Remember to respond in the exact format: Thought / Action / Target
         for attempt in range(max_retries):
             try:
                 # Call the LLM
-                response = self.llm.invoke(messages)
-                response_text = response.content
-                
+                with langfuse_observation(
+                    "llm.decide",
+                    as_type="generation",
+                    input={
+                        "step": step,
+                        "message_count": len(messages),
+                        "page_url": page_url,
+                    },
+                    model=getattr(self.llm, "model_name", None) or self.config.llm_model,
+                ) as generation_observation:
+                    response = self.llm.invoke(messages)
+                    response_text = response.content
+                    # Must run inside the `with`: exiting ends the Langfuse span,
+                    # after which usage/cost updates are dropped.
+                    record_generation_usage(
+                        generation_observation,
+                        response,
+                        provider=self.config.llm_provider,
+                        model=getattr(self.llm, "model_name", None) or self.config.llm_model,
+                        output=_short_observability_text(response_text),
+                    )
+
                 # Get token count if available (OpenAI-compatible usage metadata)
                 token_count = 0
                 if hasattr(response, 'response_metadata'):
@@ -1335,24 +1597,7 @@ Remember to respond in the exact format: Thought / Action / Target
 
     def _build_mcp_task(self, start_url: str) -> str:
         """Compose the task description sent to the MCP-backed agent."""
-        sc = self.scenario or {}
-        scenario_block = ""
-        if sc:
-            scenario_block = (
-                f"\nScenario : {sc.get('name', '')}\n"
-                f"Goal     : {sc.get('objectif', sc.get('description', ''))}\n"
-                f"Success  : {sc.get('critere_succes', '')}\n"
-            )
-
-        return (
-            f"You are acting as: {self.user.get('id', 'persona')}\n"
-            f"Objective: {self.user.get('objectif', '')}\n"
-            f"{scenario_block}\n"
-            f"Starting URL: {start_url}\n\n"
-            "Use the available browser tools to complete the task. Navigate to the URL, "
-            "interact with the page elements, and fulfil the scenario goal. "
-            "When done, summarise what you did and the final outcome."
-        )
+        return TraceFormatter._build_mcp_task(self.user, self.scenario, start_url)
 
     def _strip_navbar_noise(self, raw: str) -> str:
         """Remove repeated navbar elements that appear on every page."""
@@ -1507,14 +1752,9 @@ Remember to respond in the exact format: Thought / Action / Target
         print(f"👤 Persona: {self.user.get('id', self.user.get('nom', 'Unknown'))}")
         print(f"🎯 Scenario: {self.scenario.get('name', 'Unknown') if self.scenario else 'None'}")
         
-        # DEBUG: Print credentials from system prompt
+        # Confirm credential guidance without exposing secret values.
         if "LOGIN CREDENTIALS" in self.system_prompt:
             print("✅ LOGIN CREDENTIALS SECTION FOUND IN SYSTEM PROMPT")
-            # Extract and print the credentials section
-            cred_start = self.system_prompt.find("LOGIN CREDENTIALS")
-            cred_end = self.system_prompt.find("##", cred_start + 100)
-            if cred_start > 0:
-                print(self.system_prompt[cred_start:min(cred_end, cred_start + 500)])
         else:
             print("❌ WARNING: No LOGIN CREDENTIALS section in system prompt!")
         
@@ -1572,11 +1812,11 @@ Remember to respond in the exact format: Thought / Action / Target
                     scenario_for_strategy["max_steps"] = 0
 
             strategy_obj = get_strategy(start_url, self.user, scenario_for_strategy)
-            strategy = strategy_obj.build_strategy(start_url)
-            site_rules = strategy_obj.get_site_rules()
 
             # Get credentials from strategy (handles site-specific fallback)
             credentials = self._resolve_forced_credentials(strategy_obj.get_credentials())
+            strategy = _redact_runtime_secrets(strategy_obj.build_strategy(start_url), credentials)
+            site_rules = _redact_runtime_secrets(strategy_obj.get_site_rules(), credentials)
 
             # Extract persona traits for compression and guards
             vitesse = self.user.get("vitesse_navigation", "rapide")
@@ -1586,11 +1826,25 @@ Remember to respond in the exact format: Thought / Action / Target
             device = self.user.get("device", "desktop")
             persona_id = self.user.get("id", "unknown")
             runtime_profile = self._persona_runtime_profile(self.user)
+            execution_policy = self._persona_execution_policy(self.user, runtime_profile, self.scenario)
+            self._execution_policy = execution_policy
 
             # Define max_prod for snapshot compression
             max_prod = 3 if vitesse == "rapide" else None
             # Give content-heavy sites a larger observation budget.
             max_snapshot_chars = 16000 if strategy_obj.DEFAULT_MAX_STEPS >= 40 else 12000
+            observation_max_chars = max(
+                2500,
+                int(os.getenv("PERSONA_OBSERVATION_MAX_CHARS", "6000")),
+            )
+            scroll_observation_max_chars = max(
+                1500,
+                int(os.getenv("PERSONA_SCROLL_OBSERVATION_MAX_CHARS", "3500")),
+            )
+            vision_every_n_steps = max(
+                0,
+                int(os.getenv("PERSONA_VISION_EVERY_N_STEPS", "4")),
+            )
 
             # Initialize snapshot compressor
             compressor = SnapshotCompressor()
@@ -1612,7 +1866,19 @@ Remember to respond in the exact format: Thought / Action / Target
                     scenario_desc_text = f"SCENARIO: {scenario_title}\n{scenario_desc}\n"
 
                 if key_actions:
-                    key_actions_text = "## STEP-BY-STEP GUIDANCE:\n"
+                    required_actions = bool(
+                        self.scenario.get("actions_are_required")
+                        or str(self.scenario.get("source") or "").strip().lower() in {"user_actions", "manual_actions"}
+                    )
+                    if required_actions:
+                        key_actions_text = (
+                            "## REQUIRED SCENARIO ACTIONS:\n"
+                            "Treat these as ordered checkpoints from the reviewed scenario. "
+                            "Adapt selectors and visible labels to the live UI, but do not skip "
+                            "persona-specific review, fast-path, recovery, or verification steps.\n"
+                        )
+                    else:
+                        key_actions_text = "## STEP-BY-STEP GUIDANCE:\n"
                     for i, action in enumerate(key_actions, 1):
                         key_actions_text += f"{i}. {action}\n"
                     key_actions_text += "\n"
@@ -1628,44 +1894,20 @@ Remember to respond in the exact format: Thought / Action / Target
                 self.scenario["strategy"] = strategy
 
             credentials_guidance = self._build_credentials_guidance(credentials)
-
-            system_msg = SystemMessage(content=(
-                f"You are a web automation agent.\n\n"
-                f"{scenario_desc_text}"
-                f"OBJECTIVE: {objectif}\n"
-                f"PERSONA: {persona_id} | device={device}\n"
-                f"START URL: {start_url}\n\n"
-                f"PERSONA EXECUTION STYLE: {runtime_profile['behavior_summary']}\n"
-                f"WAITING PREFERENCE: this persona is comfortable waiting about {runtime_profile['preferred_wait_seconds']} seconds for a visible state change before changing strategy.\n\n"
-                f"{key_actions_text}"
-                f"{success_criteria_text}"
-                f"{credentials_guidance}"
-                f"TOOLS:\n{tools_text}\n\n"
-                "RULES:\n"
-                "1. Read OBSERVATIONS carefully after each browser_snapshot or action result.\n"
-                "1b. When a STRUCTURED UI STATE block is present, use it first to understand the current page, required fields, open options, and actionable controls before choosing the next tool.\n"
-                "2. Use ref=eXXX from OBSERVATIONS when clicking elements.\n"
-                "3. browser_type requires 'text' as STRING and a target ref: {\"ref\": \"eXX\", \"target\": \"eXX\", \"text\": \"Hello\"}\n"
-                "4. browser_select_option requires 'values' as ARRAY and a target ref: {\"ref\": \"eXX\", \"target\": \"eXX\", \"values\": [\"Option\"]}\n"
-                "4b. If a field is a custom combobox/button instead of a native <select>, do NOT use browser_select_option. Click the trigger once, inspect the visible option refs, then click the matching option ref.\n"
-                "4c. When a scenario step says to choose a visible option but does not name a specific option, NEVER invent option text. Only use option labels that are actually present in the latest OBSERVATION or VISIBLE OPTIONS list.\n"
-                "4d. If the option you first guessed is not visible, immediately switch to one of the visible option labels instead of inventing a near match.\n"
-                "4e. Treat buttons, cards, and palette controls as activators unless OBSERVATIONS identify them as editable form controls such as textbox or combobox.\n"
-                "5. Never use 'values' for browser_type. Use only 'text'.\n"
-                "6. ACTION_INPUT must be valid JSON format.\n"
-                "7. Output ONLY ONE action per response.\n"
-                "8. For scrolling use: browser_evaluate {\"function\": \"() => window.scrollBy(0, 3000)\"}\n"
-                "9. browser_evaluate ONLY accepts {\"function\": \"...\"} - no other parameters.\n"
-                "10. If you are redirected to a login/auth page, do not guess selectors or credentials.\n"
-                "11. On any login/auth page, use browser_snapshot before browser_type so you can inspect the current fields.\n"
-                "12. If navigation keeps returning to the same login page, stop re-navigating and inspect the current page.\n\n"
-                f"## SITE-SPECIFIC RULES:\n{site_rules}\n\n"
-                f"## NAVIGATION STRATEGY (FOLLOW THESE STEPS):\n{strategy}\n\n"
-                "## RESPONSE FORMAT (CRITICAL - use this EXACTLY):\n"
-                "THOUGHT: <your reasoning>\n"
-                "ACTION: <tool_name>\n"
-                "ACTION_INPUT: {...}\n\n"
-                "When finished: THOUGHT: <summary>\nDONE"
+            system_msg = SystemMessage(content=build_execution_prompt(
+                scenario_desc_text=scenario_desc_text,
+                objectif=objectif,
+                persona_id=persona_id,
+                device=device,
+                start_url=start_url,
+                runtime_profile=runtime_profile,
+                key_actions_text=key_actions_text,
+                success_criteria_text=success_criteria_text,
+                credentials_guidance=credentials_guidance,
+                tools_text=tools_text,
+                site_rules=site_rules,
+                strategy=strategy,
+                execution_policy=execution_policy,
             ))
 
             # ── ReAct loop ─────────────────────────────────────
@@ -1695,10 +1937,13 @@ Remember to respond in the exact format: Thought / Action / Target
             last_builder_palette_label: str = ""
             builder_palette_inspection_pending = False
             completed_core_field_labels: set[str] = set()
+            typed_field_values: Dict[str, Dict[str, str]] = {}
             publish_attempt_count = 0
             form_type_completed_seen = False
             pending_child_field_check_label: Optional[str] = None
             pending_child_field_check_attempts = 0
+            grid_record_open_recovery_attempts = 0
+            list_record_filter_recovery_attempts = 0
 
             goal_text = f"{objectif} {self.user.get('objectif', '')}".lower()
             objective_profile = self._objective_profile(goal_text)
@@ -1844,14 +2089,14 @@ Remember to respond in the exact format: Thought / Action / Target
                                 repeated_submit_ref = refs[0]
                         if (
                             repeated_submit_ref
-                            and "/forms/new" in recent_previews
-                            and any(token in recent_previews for token in ["publish form", "save", "submit"])
+                            and re.search(r"/(?:new|create|builder|edit)(?:/|\s|$)", recent_previews)
+                            and re.search(r"\b(?:publish|submit)\b|\bsave\b", recent_previews)
                         ):
                             nudge = (
                                 "WARNING: You are repeating the same finish action on the creation page with no visible success. "
                                 "Do NOT click the publish/save button again immediately. "
-                                "Take browser_snapshot and inspect the visible required inputs first, especially fields like form name, form type, description, "
-                                "or missing builder content. If a required field or option is still empty, fill/select it before trying the finish action again. "
+                                "Take browser_snapshot and inspect the FORM CONTROLS section. Any required field (label ending in *) "
+                                "that has no value=\"...\" (or shows value=\"Select an option\") is still empty — fill or select it before retrying. "
                                 "If no confirmation appears after one more well-prepared attempt, navigate back to the list and verify whether the record was created."
                             )
                             print("Submit-loop guard injected")
@@ -1859,10 +2104,10 @@ Remember to respond in the exact format: Thought / Action / Target
 
                 if self._extract_creation_flow_oscillation(steps_detail, window=6):
                     nudge = (
-                        "WARNING: You are oscillating between the forms list and the form creation page with no progress. "
-                        "If you already reached /forms/new, stay there and work with the visible builder controls. "
-                        "Do NOT click 'Form Builder', 'Back to forms', or the create action again unless the current page clearly blocks progress. "
-                        "Take browser_snapshot on the current creation page and continue from the visible fields, form type, or component options."
+                        "WARNING: You are oscillating between a list page and a creation/edit page with no progress. "
+                        "If you already reached the creation page, stay there and work with the visible controls. "
+                        "Do NOT click navigation/back/create actions again unless the current page clearly blocks progress. "
+                        "Take browser_snapshot on the current page and continue from the visible FORM CONTROLS and BUTTONS."
                     )
                     print("âš ï¸ Creation-flow oscillation guard injected")
                     messages.append(HumanMessage(content=nudge))
@@ -1905,7 +2150,7 @@ Remember to respond in the exact format: Thought / Action / Target
                             "then continue the login flow from the current page."
                         )
                         if username:
-                            auth_nudge += f" Use the provided username exactly: {username}."
+                            auth_nudge += " Type __PERSONA_USERNAME__ in the username/email field."
                         print("⚠️ Auth-loop nudge injected")
                         messages.append(HumanMessage(content=auth_nudge))
 
@@ -1917,9 +2162,35 @@ Remember to respond in the exact format: Thought / Action / Target
                 max_llm_retries = 5
                 for _attempt in range(max_llm_retries):
                     try:
-                        response = _current_llm.invoke(messages)
-                        ai_text = response.content if hasattr(response, "content") else str(response)
-                        ai_text = self._sanitize_react_output(ai_text)
+                        with langfuse_observation(
+                            "llm.react_decision",
+                            as_type="generation",
+                            input={
+                                "step": step + 1,
+                                "attempt": _attempt + 1,
+                                "message_count": len(messages),
+                                "vision": _current_llm is self.vision_llm,
+                            },
+                            model=getattr(_current_llm, "model_name", None) or self.config.llm_model,
+                        ) as generation_observation:
+                            response = _current_llm.invoke(messages)
+                            ai_text = response.content if hasattr(response, "content") else str(response)
+                            ai_text = self._sanitize_react_output(ai_text)
+                            _gen_provider = (
+                                self.config.vision_provider
+                                if _current_llm is self.vision_llm
+                                else self.config.llm_provider
+                            )
+                            _gen_model = getattr(_current_llm, "model_name", None) or self.config.llm_model
+                            # Must run inside the `with` block: exiting ends the
+                            # Langfuse span, after which update()/usage is dropped.
+                            record_generation_usage(
+                                generation_observation,
+                                response,
+                                provider=_gen_provider,
+                                model=_gen_model,
+                                output=_short_observability_text(ai_text),
+                            )
                         break  # success
                     except Exception as e:
                         error_msg = str(e)
@@ -2034,7 +2305,7 @@ Remember to respond in the exact format: Thought / Action / Target
                     ))
                     continue
 
-                print(f"📥 LLM response:\n{ai_text}\n")
+                print(f"📥 LLM response received ({len(ai_text or '')} chars)")
                 messages.append(AIMessage(content=ai_text))
 
                 # ── Parse ACTION and ACTION_INPUT ──────────────
@@ -2087,6 +2358,21 @@ Remember to respond in the exact format: Thought / Action / Target
                                 + ", ".join(missing)
                                 + ". Continue until the creation flow shows real completion evidence."
                             )
+                            requirements = self._create_post_submit_requirements(verification_state)
+                            if requirements.get("required") and not verification_state.get("post_submit_evidence_seen"):
+                                required_checks = []
+                                if requirements.get("requires_saved_record"):
+                                    required_checks.append("the saved record is visible after submission")
+                                if requirements.get("detail_verification_required"):
+                                    required_checks.append("the saved record detail page is opened and inspected")
+                                for item in requirements.get("field_checks") or []:
+                                    label = str(item.get("label") or "").strip()
+                                    value = str(item.get("value") or "").strip()
+                                    if label and value:
+                                        required_checks.append(f"{label} = {value}")
+                                    elif label:
+                                        required_checks.append(label)
+                                msg += " Scenario-specific verification still required: " + "; ".join(required_checks) + "."
                         elif profile_kind == "login":
                             missing = []
                             if not verification_state.get("auth_surface_seen"):
@@ -2144,6 +2430,14 @@ Remember to respond in the exact format: Thought / Action / Target
                         "steps_detail": steps_detail,
                     }
 
+                if not action_name and "browser_snapshot" in tools_dict:
+                    action_name = "browser_snapshot"
+                    action_input = {}
+                    ai_text = (
+                        str(ai_text or "").rstrip()
+                        + "\n\nAUTO ACTION RECOVERY: Model omitted a valid ACTION, so a browser_snapshot was used to refresh context."
+                    )
+
                 if not action_name or action_name not in tools_dict:
                     msg = (
                         f"Invalid or unknown action '{action_name}'. "
@@ -2177,6 +2471,11 @@ Remember to respond in the exact format: Thought / Action / Target
                                 site_type=site_type,
                                 max_chars=max_snapshot_chars,
                                 max_products=max_prod,
+                            )
+                            compressed = _cap_text(
+                                _redact_runtime_secrets(compressed, credentials),
+                                observation_max_chars,
+                                "observation truncated",
                             )
                             observation_text = f"OBSERVATION (auto browser_snapshot):\n{compressed}\n\nNext?"
                             # Disable vision after invalid responses to avoid model confusion
@@ -2291,19 +2590,25 @@ Remember to respond in the exact format: Thought / Action / Target
                         expected_builder = scenario_expectations.get("builder_component", "")
                         expected_submit = scenario_expectations.get("submit_action", "")
                         create_flow_expected = objective_profile["kind"] == "create"
-                        current_url_hint = (latest_page_observation_text or "").lower()
-                        on_forms_list = "/forms" in current_url_hint and "/forms/new" not in current_url_hint
+                        current_url_hint = self._extract_page_url(latest_page_observation_text or "")
+                        on_collection_list = ActionExecutor._looks_like_collection_url(current_url_hint)
                         if (
                             create_flow_expected
-                            and on_forms_list
-                            and "create form" in thought_lower
-                            and "create form" not in self._normalize_visible_option_label(current_label_raw)
+                            and on_collection_list
+                            and self._contains_term(thought_lower, "create")
+                            and not self._contains_term(current_label_raw, "create")
                         ):
-                            matching_ref = self._find_visible_ref_by_label(ref_labels, "Create Form")
+                            matching_ref = next(
+                                (
+                                    ref for ref, label in ref_labels.items()
+                                    if self._contains_term(label, "create")
+                                ),
+                                "",
+                            )
                             if matching_ref:
                                 print(
                                     "🧭 Create-flow click guard: redirecting click from "
-                                    f"'{current_label_raw or current_ref}' to visible 'Create Form'"
+                                    f"'{current_label_raw or current_ref}' to visible create action"
                                 )
                                 action_input["ref"] = matching_ref
                                 action_input["target"] = matching_ref
@@ -2344,15 +2649,49 @@ Remember to respond in the exact format: Thought / Action / Target
                                 current_ref = matching_ref
                                 current_label_raw = ref_labels.get(matching_ref, current_label_raw)
 
+                if strict_done and verification_state.get("profile_kind") == "create":
+                    pending_requirements = self._create_post_submit_requirements(verification_state)
+                    if verification_state.get("created_record_name") and not pending_requirements.get("record_name"):
+                        pending_requirements = dict(pending_requirements)
+                        pending_requirements["record_name"] = verification_state.get("created_record_name", "")
+                    post_submit_pending = bool(
+                        pending_requirements.get("required")
+                        and verification_state.get("submit_action_seen")
+                        and not verification_state.get("post_submit_evidence_seen")
+                    )
+                    label_norm = self._normalize_visible_option_label(current_label_raw)
+                    blocked_after_submit = action_name == "browser_close"
+                    if action_name == "browser_click" and label_norm:
+                        blocked_after_submit = blocked_after_submit or bool(re.search(
+                            r"\b(create|new|save|submit|publish)\b",
+                            label_norm,
+                        ))
+                        if pending_requirements.get("detail_verification_required"):
+                            blocked_after_submit = blocked_after_submit or bool(re.search(
+                                r"\b(back|cancel|close|home|list)\b",
+                                label_norm,
+                            ))
+                    if post_submit_pending and blocked_after_submit:
+                        msg = (
+                            "POST-SAVE ACTION BLOCKED: verification is still pending, so do not close the browser "
+                            "or leave the detail/edit inspection before the required saved values are visible. "
+                            "Use browser_snapshot, search/filter for the saved record, or open a visible View/details/Edit action instead."
+                        )
+                        print(f"⚠ {msg}")
+                        messages.append(HumanMessage(content=msg + self._create_post_submit_guidance(pending_requirements)))
+                        steps_detail.append({
+                            "step": step + 1,
+                            "thought": ai_text,
+                            "action": "POST_SAVE_ACTION_BLOCKED",
+                            "blocked_action": action_name,
+                            "input": action_input,
+                            "reason": msg,
+                        })
+                        continue
+
                 if not _skip_tool_execution and latest_page_observation_text:
                     if self._builder_content_added_markers(latest_page_observation_text):
                         builder_content_added_seen = True
-                    labeled_field_refs = self._extract_labeled_field_refs(latest_page_observation_text)
-                    if "Application Type *" in labeled_field_refs:
-                        pending_required_field_label = "Application Type *"
-                        pending_required_field_ref = labeled_field_refs["Application Type *"]
-                        pending_child_field_check_label = None
-                        pending_child_field_check_attempts = 0
 
                 if (
                     not _skip_tool_execution
@@ -2393,90 +2732,6 @@ Remember to respond in the exact format: Thought / Action / Target
 
                 if (
                     not _skip_tool_execution
-                    and pending_child_field_check_label == "Application Type *"
-                    and action_name in ("browser_click", "browser_type", "browser_select_option", "browser_navigate", "browser_navigate_back")
-                ):
-                    try:
-                        snap_result = await session.call_tool("browser_snapshot", {})
-                        snap_str = str(snap_result)
-                        latest_page_observation_text = snap_str
-                        _precomputed_result_str = snap_str
-                        revealed_refs = self._extract_labeled_field_refs(snap_str)
-                        if "Application Type *" in revealed_refs:
-                            pending_required_field_label = "Application Type *"
-                            pending_required_field_ref = revealed_refs["Application Type *"]
-                            pending_child_field_check_label = None
-                            pending_child_field_check_attempts = 0
-                            note = (
-                                "\n\nPOST-FORM-TYPE RECHECK: 'Application Type *' is now visible after selecting 'Application'. "
-                                f"Use its combobox ref {pending_required_field_ref} next and choose one visible option before adding fields or publishing."
-                            )
-                        else:
-                            pending_child_field_check_attempts += 1
-                            if pending_child_field_check_attempts >= 2:
-                                pending_child_field_check_label = None
-                                pending_child_field_check_attempts = 0
-                                note = (
-                                    "\n\nPOST-FORM-TYPE RECHECK: No newly revealed 'Application Type *' field was detected after dedicated recheck snapshots. "
-                                    "Proceed using the current visible required fields only."
-                                )
-                            else:
-                                note = (
-                                    "\n\nPOST-FORM-TYPE RECHECK: You selected 'Application'. "
-                                    "Before any other action, inspect the updated form carefully for a newly revealed required child field such as 'Application Type *'."
-                                )
-                        _precomputed_result_for_llm = compressor.compress(
-                            snap_str,
-                            site_type=site_type,
-                            max_chars=max_snapshot_chars,
-                            max_products=max_prod,
-                        ) + note
-                        _skip_tool_execution = True
-                    except Exception as e:
-                        print(f"⚠ Post-form-type recheck snapshot failed: {e}")
-
-                if (
-                    not _skip_tool_execution
-                    and latest_page_observation_text
-                    and "/forms/new" in latest_page_observation_text.lower()
-                    and "form type *" not in completed_core_field_labels
-                    and action_name in ("browser_click", "browser_type", "browser_select_option", "browser_navigate", "browser_navigate_back")
-                ):
-                    visible_field_refs = self._extract_labeled_field_refs(latest_page_observation_text)
-                    form_type_ref = visible_field_refs.get("Form Type *", "")
-                    thought_lower = (ai_text or "").lower()
-                    current_label_guess = ""
-                    if current_ref:
-                        current_label_guess = self._extract_visible_ref_labels(latest_page_observation_text).get(current_ref, "")
-                    is_handling_form_type = bool(
-                        (form_type_ref and current_ref == form_type_ref)
-                        or "form type" in thought_lower
-                        or current_label_guess.lower().startswith("form type")
-                    )
-                    is_safe_refresh = action_name == "browser_snapshot"
-                    if not is_handling_form_type and not is_safe_refresh:
-                        try:
-                            snap_result = await session.call_tool("browser_snapshot", {})
-                            snap_str = str(snap_result)
-                            latest_page_observation_text = snap_str
-                            _precomputed_result_str = snap_str
-                            refreshed_refs = self._extract_labeled_field_refs(snap_str)
-                            refreshed_form_type_ref = refreshed_refs.get("Form Type *", form_type_ref)
-                            _precomputed_result_for_llm = compressor.compress(
-                                snap_str,
-                                site_type=site_type,
-                                max_chars=max_snapshot_chars,
-                                max_products=max_prod,
-                            ) + (
-                                "\n\nREQUIRED FIELD GATE: 'Form Type *' must be selected before adding builder components, publishing, or leaving the page. "
-                                f"Use the Form Type combobox ref {refreshed_form_type_ref or form_type_ref} next, open it, and click one visible option."
-                            )
-                            _skip_tool_execution = True
-                        except Exception as e:
-                            print(f"âš  Form Type required-field gate snapshot failed: {e}")
-
-                if (
-                    not _skip_tool_execution
                     and action_name == "browser_select_option"
                     and current_ref
                     and latest_page_observation_text
@@ -2492,81 +2747,203 @@ Remember to respond in the exact format: Thought / Action / Target
                     requested_builder_like_value = any(
                         self._looks_like_builder_palette_label(value) for value in requested_values
                     )
+                    # Fire the auto-commit guard for ANY browser_select_option call when the
+                    # target is a visible labeled control. The decision of WHICH option to
+                    # pick is the LLM's, conveyed via action_input["values"]. The agent's
+                    # job is purely the mechanism: open trigger -> match label -> commit.
+                    is_labeled_form_control = bool(re.search(
+                        r'(?:textbox|combobox)\s+"' + re.escape(current_label) + r'"',
+                        latest_page_observation_text,
+                        flags=re.IGNORECASE,
+                    )) if current_label else False
                     if (
                         not open_combobox_option_refs
-                        and current_label
-                        and any(token in current_label.lower() for token in ("form type", "application type", "project type", "frequency", "m&r type"))
+                        and is_labeled_form_control
                         and (not expected_visible_option or requested_builder_like_value)
                     ):
                         print(
-                            (
-                                "🔁 Builder-label combobox guard: opening "
-                                if requested_builder_like_value
-                                else "🔁 Generic combobox guard: opening "
-                            )
-                            + f"'{current_label}' before choosing from visible options"
+                            f"🔁 Combobox auto-commit guard: opening '{current_label}' "
+                            "and attempting to commit requested option"
                         )
-                        action_name = "browser_click"
-                        action_input = {"ref": current_ref, "target": current_ref}
-                        current_label_raw = current_label
-                        current_ref = str(current_ref)
-                    if (
-                        form_type_completed_seen
-                        and "form type" in current_label.lower()
-                        and pending_required_field_label != "Application Type *"
-                    ):
-                        try:
-                            snap_result = await session.call_tool("browser_snapshot", {})
-                            snap_str = str(snap_result)
-                            latest_page_observation_text = snap_str
-                            _precomputed_result_str = snap_str
-                            _precomputed_result_for_llm = compressor.compress(
-                                snap_str,
-                                site_type=site_type,
-                                max_chars=max_snapshot_chars,
-                                max_products=max_prod,
-                            ) + (
-                                "\n\nFORM TYPE GUARD: Form Type was already selected earlier. "
-                                "Do not reopen or reselect it unless a newly visible required child field depends on it. "
-                                "Use fresh refs to complete any remaining required fields, add builder content, or publish."
-                            )
-                            _skip_tool_execution = True
-                        except Exception as e:
-                            print(f"⚠ Form type guard snapshot failed: {e}")
+                        trigger_ref = str(current_ref)
+                        auto_open_succeeded = False
+                        if "browser_click" in tools_dict:
+                            try:
+                                await tools_dict["browser_click"].ainvoke({"ref": trigger_ref, "target": trigger_ref})
+                                await asyncio.sleep(0.4)
+                                snap_after_open = await session.call_tool("browser_snapshot", {})
+                                snap_text = str(snap_after_open)
 
-                if (
-                    not _skip_tool_execution
-                    and pending_required_field_label == "Application Type *"
-                    and pending_required_field_ref
-                    and action_name in ("browser_click", "browser_type", "browser_select_option", "browser_navigate", "browser_navigate_back")
-                ):
-                    thought_lower = (ai_text or "").lower()
-                    current_ref_lower = current_ref.lower()
-                    is_handling_pending_field = (
-                        current_ref == pending_required_field_ref
-                        or "application type" in thought_lower
-                        or "projecttype" in current_ref_lower
+                                # Parse options preserving DOM order so we can match by label
+                                ordered_options: List[tuple] = []
+                                _seen_refs: set = set()
+                                for m in re.finditer(
+                                    r'option\s+"([^"]+)"\s+ref=(e\d+)|option\s+"([^"]+)"[^\n]*?\[ref=(e\d+)\]',
+                                    snap_text,
+                                    flags=re.IGNORECASE,
+                                ):
+                                    opt_label = (m.group(1) or m.group(3) or "").strip()
+                                    opt_ref = (m.group(2) or m.group(4) or "").strip()
+                                    if opt_label and opt_ref and opt_ref != trigger_ref and opt_ref not in _seen_refs:
+                                        ordered_options.append((opt_label, opt_ref))
+                                        _seen_refs.add(opt_ref)
+                                option_refs = {ref for _, ref in ordered_options}
+
+                                if option_refs:
+                                    open_combobox_trigger_ref = trigger_ref
+                                    open_combobox_repeat_count = 0
+                                    open_combobox_option_refs = option_refs
+                                    latest_page_observation_text = snap_text
+                                    _precomputed_result_str = snap_text
+
+                                    # Try to commit the desired option without involving the LLM.
+                                    # Step 1: match a requested value to a visible option label.
+                                    matched_label = ""
+                                    matched_ref = ""
+                                    matched_index = -1
+                                    norm = self._normalize_visible_option_label
+                                    for desired in requested_values:
+                                        norm_desired = norm(desired)
+                                        if not norm_desired:
+                                            continue
+                                        for i, (opt_label, opt_ref) in enumerate(ordered_options):
+                                            norm_label = norm(opt_label)
+                                            if (
+                                                norm_label == norm_desired
+                                                or (norm_label and norm_label in norm_desired)
+                                                or (norm_label and norm_desired in norm_label)
+                                            ):
+                                                matched_label = opt_label
+                                                matched_ref = opt_ref
+                                                matched_index = i
+                                                break
+                                        if matched_ref:
+                                            break
+
+                                    committed_label = ""
+                                    final_snap_text = snap_text
+
+                                    def _trigger_has_value(text: str, value: str) -> bool:
+                                        pattern = (
+                                            r'(?:textbox|combobox)\s+"'
+                                            + re.escape(current_label)
+                                            + r'"[^\n]*?value="'
+                                            + re.escape(value)
+                                            + r'"'
+                                        )
+                                        return bool(re.search(pattern, text, flags=re.IGNORECASE))
+
+                                    if matched_ref:
+                                        # Attempt 1: direct click on the matched option ref.
+                                        try:
+                                            await tools_dict["browser_click"].ainvoke(
+                                                {"ref": matched_ref, "target": matched_ref}
+                                            )
+                                            await asyncio.sleep(0.35)
+                                            snap_verify = await session.call_tool("browser_snapshot", {})
+                                            verify_text = str(snap_verify)
+                                            if _trigger_has_value(verify_text, matched_label):
+                                                committed_label = matched_label
+                                                final_snap_text = verify_text
+                                        except Exception as click_err:
+                                            print(f"⚠ Combobox option click failed: {click_err}")
+
+                                        # Attempt 2: type-ahead — narrow to the smallest unique prefix
+                                        # of the desired label, then Enter. Works for any Radix Select
+                                        # that supports keyboard type-ahead.
+                                        if not committed_label and "browser_press_key" in tools_dict:
+                                            try:
+                                                prefix = matched_label
+                                                for plen in range(1, len(matched_label) + 1):
+                                                    candidate = matched_label[:plen].lower()
+                                                    matches = [
+                                                        lbl for lbl, _ in ordered_options
+                                                        if lbl.lower().startswith(candidate)
+                                                    ]
+                                                    if len(matches) == 1:
+                                                        prefix = matched_label[:plen]
+                                                        break
+                                                for ch in prefix:
+                                                    await tools_dict["browser_press_key"].ainvoke({"key": ch})
+                                                    await asyncio.sleep(0.04)
+                                                await tools_dict["browser_press_key"].ainvoke({"key": "Enter"})
+                                                await asyncio.sleep(0.35)
+                                                snap_after_kb = await session.call_tool("browser_snapshot", {})
+                                                snap_text_kb = str(snap_after_kb)
+                                                if _trigger_has_value(snap_text_kb, matched_label):
+                                                    committed_label = matched_label
+                                                    final_snap_text = snap_text_kb
+                                            except Exception as kb_err:
+                                                print(f"⚠ Combobox type-ahead fallback failed: {kb_err}")
+
+                                    visible_labels = self._extract_visible_ref_labels(final_snap_text)
+                                    option_listing = ", ".join(
+                                        f"{opt_ref} ({opt_label})"
+                                        for opt_label, opt_ref in ordered_options
+                                    )
+                                    desired_text = (
+                                        ", ".join(requested_values) if requested_values else "the desired option"
+                                    )
+
+                                    if committed_label:
+                                        # Selection committed — clear the open-combobox state since the
+                                        # dropdown is closed and refs may have shifted.
+                                        open_combobox_trigger_ref = None
+                                        open_combobox_option_refs = set()
+                                        latest_page_observation_text = final_snap_text
+                                        _precomputed_result_str = final_snap_text
+                                        _precomputed_result_for_llm = compressor.compress(
+                                            final_snap_text,
+                                            site_type=site_type,
+                                            max_chars=max_snapshot_chars,
+                                            max_products=max_prod,
+                                        ) + (
+                                            "\n\nCOMBOBOX COMMITTED ✓: "
+                                            f"'{current_label}' now has value=\"{committed_label}\". "
+                                            "Use fresh refs from this snapshot for the next action; the previous trigger ref may have shifted."
+                                        )
+                                    else:
+                                        _precomputed_result_for_llm = compressor.compress(
+                                            final_snap_text,
+                                            site_type=site_type,
+                                            max_chars=max_snapshot_chars,
+                                            max_products=max_prod,
+                                        ) + (
+                                            "\n\nCOMBOBOX OPEN ✓: "
+                                            f"trigger '{current_label}' (ref {trigger_ref}) opened automatically. "
+                                            f"Auto-commit could not match {desired_text} to any visible option. "
+                                            f"Click the correct option from: {option_listing}. "
+                                            "Do NOT click the trigger again. Do NOT retry browser_select_option."
+                                        )
+                                    _skip_tool_execution = True
+                                    auto_open_succeeded = True
+                            except Exception as auto_open_err:
+                                print(f"⚠ Combobox auto-open failed: {auto_open_err}")
+                        if not auto_open_succeeded:
+                            action_name = "browser_click"
+                            action_input = {"ref": current_ref, "target": current_ref}
+                            current_label_raw = current_label
+                            current_ref = str(current_ref)
+
+                # Auto-clear pending required-field state when the field already has a
+                # value in the latest snapshot. Keeps the gate honest regardless of how
+                # the value was committed (mouse click, keyboard Enter, paste, etc.).
+                if pending_required_field_label and latest_page_observation_text:
+                    _pending_filled = re.search(
+                        r'(?:textbox|combobox)\s+"'
+                        + re.escape(pending_required_field_label)
+                        + r'"\s+ref=e\d+\s+value="(?!Select an option")[^"]+"',
+                        latest_page_observation_text,
                     )
-                    is_safe_refresh = action_name == "browser_snapshot"
-                    if not is_handling_pending_field and not is_safe_refresh:
-                        try:
-                            snap_result = await session.call_tool("browser_snapshot", {})
-                            snap_str = str(snap_result)
-                            latest_page_observation_text = snap_str
-                            _precomputed_result_str = snap_str
-                            _precomputed_result_for_llm = compressor.compress(
-                                snap_str,
-                                site_type=site_type,
-                                max_chars=max_snapshot_chars,
-                                max_products=max_prod,
-                            ) + (
-                                "\n\nREQUIRED FIELD GATE: 'Application Type *' is visible and must be completed before "
-                                "adding fields, publishing, navigating away, or reopening Form Type. "
-                                f"Use the Application Type combobox ref {pending_required_field_ref} next, then choose one visible option."
-                            )
-                            _skip_tool_execution = True
-                        except Exception as e:
-                            print(f"⚠ Required-field gate snapshot failed: {e}")
+                    if _pending_filled:
+                        print(
+                            f"✅ Auto-clearing pending required field "
+                            f"'{pending_required_field_label}' (now filled)"
+                        )
+                        pending_required_field_label = None
+                        pending_required_field_ref = None
+                        pending_child_field_check_label = None
+                        pending_child_field_check_attempts = 0
 
                 if (
                     not _skip_tool_execution
@@ -2673,30 +3050,6 @@ Remember to respond in the exact format: Thought / Action / Target
                         publish_attempt_count = 0
 
                     if (
-                        builder_content_added_seen
-                        and "form type" in current_label
-                        and form_type_completed_seen
-                    ):
-                        try:
-                            snap_result = await session.call_tool("browser_snapshot", {})
-                            snap_str = str(snap_result)
-                            latest_page_observation_text = snap_str
-                            _precomputed_result_str = snap_str
-                            _precomputed_result_for_llm = compressor.compress(
-                                snap_str,
-                                site_type=site_type,
-                                max_chars=max_snapshot_chars,
-                                max_products=max_prod,
-                            ) + (
-                                "\n\nFORM STATE GUARD: Form Type was already completed earlier and builder content is already present. "
-                                "Do NOT reopen Form Type unless a newly visible dependent required field explicitly needs attention. "
-                                "Continue with newly revealed required fields, builder state, or a single publish attempt."
-                            )
-                            _skip_tool_execution = True
-                        except Exception as e:
-                            print(f"⚠ Form state guard snapshot failed: {e}")
-
-                    if (
                         self._looks_like_publish_label(current_label_raw)
                         and builder_palette_inspection_pending
                         and not builder_content_added_seen
@@ -2735,40 +3088,6 @@ Remember to respond in the exact format: Thought / Action / Target
                         except Exception as e:
                             print(f"⚠ Publish gate snapshot failed: {e}")
 
-                    if (
-                        not _skip_tool_execution
-                        and self._looks_like_publish_label(current_label_raw)
-                        and pending_child_field_check_label == "Application Type *"
-                    ):
-                        try:
-                            snap_result = await session.call_tool("browser_snapshot", {})
-                            snap_str = str(snap_result)
-                            latest_page_observation_text = snap_str
-                            _precomputed_result_str = snap_str
-                            revealed_refs = self._extract_labeled_field_refs(snap_str)
-                            if "Application Type *" in revealed_refs:
-                                pending_required_field_label = "Application Type *"
-                                pending_required_field_ref = revealed_refs["Application Type *"]
-                                pending_child_field_check_label = None
-                                pending_child_field_check_attempts = 0
-                                note = (
-                                    "\n\nDEPENDENT FIELD GATE: 'Application Type *' appeared after selecting Form Type. "
-                                    f"Use its combobox ref {pending_required_field_ref} next and choose one visible option before publishing."
-                                )
-                            else:
-                                note = (
-                                    "\n\nDEPENDENT FIELD GATE: You selected 'Application', but the dependent-field recheck is not complete yet. "
-                                    "Inspect the updated form carefully before publishing. Do not assume the form is ready until this check is resolved."
-                                )
-                            _precomputed_result_for_llm = compressor.compress(
-                                snap_str,
-                                site_type=site_type,
-                                max_chars=max_snapshot_chars,
-                                max_products=max_prod,
-                            ) + note
-                            _skip_tool_execution = True
-                        except Exception as e:
-                            print(f"⚠ Dependent field publish gate snapshot failed: {e}")
 
                     if (
                         not _skip_tool_execution
@@ -2962,14 +3281,87 @@ Remember to respond in the exact format: Thought / Action / Target
                         action_input["ref"] = action_input["target"]
 
                     target_ref = str(action_input.get("ref") or action_input.get("target") or "").strip()
+                    desired_typed_text = str(action_input.get("text") or "").strip()
+                    previous_same_type = False
+                    if target_ref and desired_typed_text and not auth_surface_active:
+                        for previous_step in steps_detail:
+                            if previous_step.get("action") != "browser_type":
+                                continue
+                            previous_input = previous_step.get("input") or {}
+                            if not isinstance(previous_input, dict):
+                                continue
+                            previous_ref = str(
+                                previous_input.get("ref")
+                                or previous_input.get("target")
+                                or previous_input.get("selector")
+                                or ""
+                            ).strip()
+                            previous_text = str(previous_input.get("text") or previous_input.get("value") or "").strip()
+                            previous_result = str(previous_step.get("result_preview") or "")
+                            if (
+                                previous_ref == target_ref
+                                and previous_text == desired_typed_text
+                                and "TOOL ERROR" not in previous_result
+                            ):
+                                previous_same_type = True
+                                break
+                    if previous_same_type:
+                        try:
+                            snap_result = await session.call_tool("browser_snapshot", {})
+                            snap_str = str(snap_result)
+                            latest_page_observation_text = snap_str
+                            _precomputed_result_str = snap_str
+                            target_label = self._extract_visible_ref_labels(snap_str).get(target_ref, target_ref)
+                            _precomputed_result_for_llm = compressor.compress(
+                                snap_str,
+                                site_type=site_type,
+                                max_chars=max_snapshot_chars,
+                                max_products=max_prod,
+                            ) + (
+                                f"\n\nREPEATED TYPE BLOCKED: ref={target_ref} ({target_label}) was already filled with "
+                                f"value=\"{desired_typed_text}\" earlier in this run. Accessibility snapshots often omit inactive textbox values. "
+                                "Do NOT retype this field again unless a visible validation message explicitly names it as empty. "
+                                "Continue by saving once, inspecting validation, or completing a different missing required field."
+                            )
+                            _skip_tool_execution = True
+                        except Exception as e:
+                            print(f"âš  Repeated type guard snapshot failed: {e}")
+
                     if target_ref and latest_page_observation_text:
                         ref_labels = self._extract_visible_ref_labels(latest_page_observation_text)
                         target_label = ref_labels.get(target_ref, "")
                         target_label_lower = target_label.lower()
+                        remembered_field = typed_field_values.get(target_ref)
+                        if (
+                            not _skip_tool_execution
+                            and not auth_surface_active
+                            and desired_typed_text
+                            and remembered_field
+                            and remembered_field.get("value") == desired_typed_text
+                        ):
+                            try:
+                                snap_result = await session.call_tool("browser_snapshot", {})
+                                snap_str = str(snap_result)
+                                latest_page_observation_text = snap_str
+                                _precomputed_result_str = snap_str
+                                remembered_label = remembered_field.get("label") or target_label or target_ref
+                                _precomputed_result_for_llm = compressor.compress(
+                                    snap_str,
+                                    site_type=site_type,
+                                    max_chars=max_snapshot_chars,
+                                    max_products=max_prod,
+                                ) + (
+                                    f"\n\nTYPED FIELD MEMORY: '{remembered_label}' ref={target_ref} was already filled "
+                                    f"with value=\"{desired_typed_text}\" earlier in this run. "
+                                    "Do NOT keep retyping it just because the accessibility snapshot omits the value when the field is not focused. "
+                                    "Move to the next missing required field, select the next combobox, or inspect validation after saving."
+                                )
+                                _skip_tool_execution = True
+                            except Exception as e:
+                                print(f"âš  Typed field memory snapshot failed: {e}")
                         if (
                             not _skip_tool_execution
                             and target_label_lower in completed_core_field_labels
-                            and target_label_lower in {"form name *", "description"}
                         ):
                             try:
                                 snap_result = await session.call_tool("browser_snapshot", {})
@@ -3093,6 +3485,43 @@ Remember to respond in the exact format: Thought / Action / Target
                         auth_identity_advance_pending = False
                         action_name = "browser_click"
                         action_input = {"ref": next_ref, "target": next_ref}
+
+                if (
+                    not _skip_tool_execution
+                    and action_name == "browser_fill_form"
+                    and isinstance(action_input, dict)
+                    and not isinstance(action_input.get("fields"), list)
+                ):
+                    field_summaries = []
+                    for ref, info in typed_field_values.items():
+                        label = info.get("label") or ref
+                        value = info.get("value") or ""
+                        if value:
+                            field_summaries.append(f"{label} ref={ref} value=\"{value}\"")
+                    _precomputed_result_str = latest_page_observation_text or ""
+                    _precomputed_result_for_llm = (
+                        "BROWSER_FILL_FORM BLOCKED: The tool requires a fields array schema, and this action did not provide it. "
+                        "Do not retry browser_fill_form with arbitrary ref keys. "
+                        "Previously successful typed fields are: "
+                        + ("; ".join(field_summaries[:6]) if field_summaries else "none recorded")
+                        + ". Continue with normal browser_click/browser_type actions, or inspect validation after Save."
+                    )
+                    _skip_tool_execution = True
+
+                if (
+                    not _skip_tool_execution
+                    and action_name == "browser_run_code_unsafe"
+                    and isinstance(action_input, dict)
+                ):
+                    code_text = str(action_input.get("code") or action_input.get("function") or "")
+                    if re.search(r"\b(?:const|let|await\s+page|document\.querySelector)", code_text):
+                        _precomputed_result_str = latest_page_observation_text or ""
+                        _precomputed_result_for_llm = (
+                            "UNSAFE CODE BLOCKED: Do not use browser_run_code_unsafe to set form values or click options. "
+                            "This environment executes snippets differently, so raw 'const', 'await page', and direct DOM mutation attempts often fail. "
+                            "Use browser_type/browser_click with visible refs. If a typed textbox looks empty, trust the earlier successful browser_type unless validation explicitly says it is empty."
+                        )
+                        _skip_tool_execution = True
 
                 # Normalize browser_wait_for parameters and units to avoid runaway waits.
                 if action_name == "browser_wait_for" and isinstance(action_input, dict):
@@ -3243,7 +3672,61 @@ Remember to respond in the exact format: Thought / Action / Target
                         action_name = "browser_click"
                         action_input = {"ref": auth_continue_ref, "target": auth_continue_ref}
 
-                print(f"🎬 Executing: {action_name}({action_input})")
+                if isinstance(action_input, dict):
+                    missing_click_target = (
+                        action_name == "browser_click"
+                        and not str(action_input.get("ref") or action_input.get("target") or action_input.get("selector") or "").strip()
+                    )
+                    if missing_click_target:
+                        requirements = self._create_post_submit_requirements(verification_state)
+                        ref_labels = self._extract_visible_ref_labels(latest_page_observation_text or "")
+                        recovery_ref = ""
+                        if (
+                            strict_done
+                            and verification_state.get("profile_kind") == "create"
+                            and verification_state.get("submit_action_seen")
+                            and requirements.get("detail_verification_required")
+                            and not verification_state.get("post_submit_evidence_seen")
+                        ):
+                            for label in ("Edit Project", "View", "Details", "Open"):
+                                recovery_ref = self._find_visible_ref_by_label(ref_labels, label)
+                                if recovery_ref:
+                                    break
+                        if recovery_ref:
+                            print(
+                                "🧭 Empty click recovery: redirecting browser_click({}) "
+                                f"to visible verification control ref {recovery_ref}."
+                            )
+                            action_input = {"ref": recovery_ref, "target": recovery_ref}
+                            current_ref = recovery_ref
+                            current_label_raw = ref_labels.get(recovery_ref, current_label_raw)
+                        else:
+                            print("🧭 Empty click recovery: using browser_snapshot instead of invalid browser_click({}).")
+                            action_name = "browser_snapshot"
+                            action_input = {}
+                            current_ref = ""
+                            current_label_raw = ""
+
+                    missing_code_function = (
+                        action_name == "browser_run_code_unsafe"
+                        and not str(action_input.get("function") or action_input.get("code") or "").strip()
+                    )
+                    missing_navigation_url = (
+                        action_name == "browser_navigate"
+                        and not str(action_input.get("url") or "").strip()
+                    )
+                    if missing_code_function or missing_navigation_url:
+                        print(
+                            "🧭 Empty action recovery: using browser_snapshot instead of executing "
+                            f"{action_name} with missing required input."
+                        )
+                        action_name = "browser_snapshot"
+                        action_input = {}
+                        current_ref = ""
+                        current_label_raw = ""
+
+                safe_action_input = _redact_runtime_secrets(action_input, credentials)
+                print(f"🎬 Executing: {action_name}({safe_action_input})")
                 objective_reached = False
                 try:
                     if _skip_tool_execution:
@@ -3313,23 +3796,14 @@ Remember to respond in the exact format: Thought / Action / Target
                             structured_ui_state = self._build_structured_ui_state(result_str)
                             if structured_ui_state:
                                 result_for_llm += "\n\n" + structured_ui_state
-                            if "/forms/new" in result_str.lower():
+                            if ActionExecutor._looks_like_creation_url(self._extract_page_url(result_str)):
                                 required_labels = self._extract_required_form_field_labels(result_str)
-                                extra_required = [
-                                    label for label in required_labels
-                                    if "form name" not in label.lower() and "description" not in label.lower()
-                                ]
-                                if extra_required:
+                                if required_labels:
                                     result_for_llm += (
-                                        "\n\nFORM BUILDER REQUIRED FIELDS: "
-                                        + ", ".join(extra_required[:4])
-                                        + ". Fill or select every visible required field marked with * before trying to publish. "
-                                          "If choosing one field reveals another required dropdown such as Application Type, M&R Type, or Frequency, complete that new required field too."
-                                    )
-                                elif required_labels:
-                                    result_for_llm += (
-                                        "\n\nFORM BUILDER NOTE: Complete every visible required field marked with * before trying to publish. "
-                                        "If selecting Form Type reveals another required dropdown, complete that new required field before adding fields or publishing."
+                                        "\n\nREQUIRED FIELDS VISIBLE: "
+                                        + ", ".join(required_labels[:6])
+                                        + ". Fill or select every visible required field (marked with *) before trying to save/publish. "
+                                          "Selecting a value in one dropdown can reveal a new required dependent field — re-check FORM CONTROLS after each commit."
                                     )
                                 builder_markers = builder_markers_after_action
                                 if builder_markers:
@@ -3353,6 +3827,62 @@ Remember to respond in the exact format: Thought / Action / Target
                             result_for_llm = result_str[:1500]
                             if len(result_str) > 1500:
                                 result_for_llm += "\n... (truncated)"
+
+                        if action_name == "browser_type" and isinstance(action_input, dict):
+                            typed_text = str(action_input.get("text") or "").strip()
+                            typed_ref = str(action_input.get("ref") or action_input.get("target") or "").strip()
+                            if typed_text and typed_ref:
+                                typed_label = ""
+                                if latest_page_observation_text:
+                                    typed_label = self._extract_visible_ref_labels(
+                                        latest_page_observation_text
+                                    ).get(typed_ref, "")
+                                safe_typed_text = str(_redact_runtime_secrets(typed_text, credentials))
+                                preview = safe_typed_text if len(safe_typed_text) <= 60 else safe_typed_text[:57] + "..."
+                                label_part = f' ("{typed_label}")' if typed_label else ""
+                                result_for_llm += (
+                                    f"\n\nTYPED CONFIRMED: ref {typed_ref}{label_part} "
+                                    f'now contains "{preview}". '
+                                    "Do NOT retype this field. Move on to the next required field or save."
+                                )
+
+                        detected_option_refs = self._extract_option_refs_from_text(result_str)
+                        # The clicked element counts as a combobox trigger if the snapshot
+                        # labels it as a combobox AND the click revealed visible option refs.
+                        # No hardcoded field-name list: anything that behaves like a combobox is one.
+                        clicked_combobox_trigger = (
+                            action_name == "browser_click"
+                            and current_ref
+                            and detected_option_refs
+                            and current_ref not in detected_option_refs
+                            and current_label_raw
+                            and bool(re.search(
+                                r'combobox\s+"' + re.escape(current_label_raw) + r'"',
+                                latest_page_observation_text or result_str or "",
+                                flags=re.IGNORECASE,
+                            ))
+                        )
+                        if clicked_combobox_trigger:
+                            open_combobox_trigger_ref = current_ref
+                            open_combobox_repeat_count = 0
+                            open_combobox_option_refs = detected_option_refs
+                            visible_labels = self._extract_visible_ref_labels(result_str)
+                            visible_choices = [
+                                f"{ref} ({visible_labels.get(ref, ref)})"
+                                for ref in sorted(open_combobox_option_refs)
+                            ]
+                            result_for_llm = compressor.compress(
+                                result_str,
+                                site_type=site_type,
+                                max_chars=max_snapshot_chars,
+                                max_products=max_prod,
+                            ) + (
+                                "\n\nCOMBOBOX OPEN: "
+                                f"'{current_label_raw}' ref={current_ref} is open. "
+                                "Next action must click exactly one visible option ref: "
+                                + ", ".join(visible_choices[:8])
+                                + ". Do NOT retry the trigger and do NOT use browser_select_option on this custom combobox."
+                            )
 
                         if (
                             action_name == "browser_select_option"
@@ -3393,10 +3923,12 @@ Remember to respond in the exact format: Thought / Action / Target
                                 )
 
                         if action_name == "browser_type" and current_label_raw:
+                            # Track any successfully-typed field as 'completed'. The CORE FIELD
+                            # GUARD above uses this set to detect retypes on filled fields,
+                            # regardless of which field it is.
                             normalized_label = current_label_raw.strip().lower()
-                            if normalized_label in {"form name *", "description"}:
-                                completed_core_field_labels.add(normalized_label)
-                                publish_attempt_count = 0
+                            completed_core_field_labels.add(normalized_label)
+                            publish_attempt_count = 0
                         elif action_name == "browser_click" and current_label_raw:
                             if self._looks_like_builder_palette_label(current_label_raw):
                                 publish_attempt_count = 0
@@ -3421,67 +3953,247 @@ Remember to respond in the exact format: Thought / Action / Target
                                     selected_option_label = ref_labels_before_click.get(current_ref, "")
 
                                 snap_text = ""
-                                snapshots_to_try = 2 if (
-                                    "form type" in selected_trigger_label.lower()
-                                    and selected_option_label.strip().lower() == "application"
-                                ) else 1
-                                for snapshot_idx in range(snapshots_to_try):
+                                option_selected_confirmed = False
+                                # Generic post-click snapshot retry: stop as soon as the
+                                # dropdown closes (no option refs / not option-only state).
+                                # No knowledge of any specific field name.
+                                for snapshot_idx in range(3):
+                                    if snapshot_idx > 0 and "browser_click" in tools_dict:
+                                        try:
+                                            await tools_dict["browser_click"].ainvoke({"ref": current_ref, "target": current_ref})
+                                        except Exception as retry_click_err:
+                                            print(f"⚠ Combobox option retry click failed: {retry_click_err}")
                                     if snapshot_idx > 0:
                                         await asyncio.sleep(0.6)
                                     snap_after_option = await session.call_tool("browser_snapshot", {})
                                     candidate_text = str(snap_after_option)
                                     snap_text = candidate_text
-                                    if "Application Type *" in self._extract_labeled_field_refs(candidate_text):
+                                    remaining_option_refs = self._extract_option_refs_from_text(candidate_text)
+                                    option_still_open = bool(
+                                        remaining_option_refs
+                                        and (
+                                            current_ref in remaining_option_refs
+                                            or self._observation_is_option_only(candidate_text)
+                                        )
+                                    )
+                                    if not option_still_open:
+                                        option_selected_confirmed = True
                                         break
 
                                 clicked_combobox_option = True
-                                recent_combobox_trigger_ref = open_combobox_trigger_ref
-                                open_combobox_trigger_ref = None
-                                open_combobox_repeat_count = 0
-                                open_combobox_option_refs = set()
                                 result_str = snap_text
                                 latest_page_observation_text = snap_text
-                                result_for_llm = compressor.compress(
-                                    snap_text,
-                                    site_type=site_type,
-                                    max_chars=max_snapshot_chars,
-                                    max_products=max_prod,
-                                ) + (
-                                    "\n\nCOMBOBOX OPTION SELECTED: A dropdown option was chosen. "
-                                    "Use fresh visible refs from this updated page state for the next action. "
-                                    "Do NOT reuse the previous combobox trigger ref unless you intentionally need to reopen that field. "
-                                    "If a new required field appeared after this selection, complete that new field next."
-                                )
+                                if option_selected_confirmed:
+                                    recent_combobox_trigger_ref = open_combobox_trigger_ref
+                                    open_combobox_trigger_ref = None
+                                    open_combobox_repeat_count = 0
+                                    open_combobox_option_refs = set()
+                                    result_for_llm = compressor.compress(
+                                        snap_text,
+                                        site_type=site_type,
+                                        max_chars=max_snapshot_chars,
+                                        max_products=max_prod,
+                                    ) + (
+                                        "\n\nCOMBOBOX OPTION SELECTED: A dropdown option was chosen and the dropdown is no longer open. "
+                                        "Use fresh visible refs from this updated page state for the next action. "
+                                        "Do NOT reuse the previous combobox trigger ref unless you intentionally need to reopen that field. "
+                                        "If a new required field appeared after this selection, complete that new field next."
+                                    )
+                                else:
+                                    open_combobox_repeat_count += 1
+                                    open_combobox_option_refs = self._extract_option_refs_from_text(snap_text) or open_combobox_option_refs
+                                    result_for_llm = compressor.compress(
+                                        snap_text,
+                                        site_type=site_type,
+                                        max_chars=max_snapshot_chars,
+                                        max_products=max_prod,
+                                    ) + (
+                                        "\n\nCOMBOBOX OPTION NOT CONFIRMED: The dropdown still appears open after clicking "
+                                        f"'{selected_option_label or current_ref}'. Do NOT use browser_select_option or JavaScript. "
+                                        "Click a visible option ref once more, or press Enter if the intended option is focused."
+                                    )
                                 structured_ui_state = self._build_structured_ui_state(snap_text)
                                 if structured_ui_state:
                                     result_for_llm += "\n\n" + structured_ui_state
-                                if selected_pending_required:
+                                if selected_pending_required and option_selected_confirmed:
                                     pending_required_field_label = None
                                     pending_required_field_ref = None
-                                if "form type" in selected_trigger_label.lower():
-                                    form_type_completed_seen = True
-                                    completed_core_field_labels.add("form type *")
-                                    publish_attempt_count = 0
-                                    revealed_fields = self._extract_labeled_field_refs(snap_text)
-                                    if "Application Type *" in revealed_fields:
-                                        pending_required_field_label = "Application Type *"
-                                        pending_required_field_ref = revealed_fields["Application Type *"]
-                                        pending_child_field_check_label = None
-                                        pending_child_field_check_attempts = 0
-                                        result_for_llm += (
-                                            "\n\nNEW REQUIRED FIELD DETECTED: 'Application Type *' appeared after choosing Form Type. "
-                                            f"Use its combobox ref {pending_required_field_ref} next and choose one visible option before adding fields or publishing."
-                                        )
-                                    elif selected_option_label.strip().lower() == "application":
-                                        pending_child_field_check_label = "Application Type *"
-                                        pending_child_field_check_attempts = 0
-                                        result_for_llm += (
-                                            "\n\nPOST-FORM-TYPE CHECK: You selected 'Application'. "
-                                            "Before adding fields or publishing, inspect the updated form carefully for any newly revealed required child field such as 'Application Type *'. "
-                                            "Do not continue until this recheck is complete."
-                                        )
                             except Exception as e:
                                 print(f"⚠ Post-option snapshot failed: {e}")
+
+                    if (
+                        not _skip_tool_execution
+                        and strict_done
+                        and verification_state.get("profile_kind") == "create"
+                        and "browser_evaluate" in tools_dict
+                        and grid_record_open_recovery_attempts < 5
+                    ):
+                        recovery_requirements = self._create_post_submit_requirements(verification_state)
+                        if verification_state.get("created_record_name") and not recovery_requirements.get("record_name"):
+                            recovery_requirements = dict(recovery_requirements)
+                            recovery_requirements["record_name"] = verification_state.get("created_record_name", "")
+                        recovery_record_name = str(
+                            recovery_requirements.get("record_name")
+                            or recovery_requirements.get("project_name")
+                            or ""
+                        ).strip()
+                        recovery_action_candidates = {
+                            "browser_snapshot",
+                            "browser_click",
+                            "browser_evaluate",
+                            "browser_press_key",
+                            "browser_take_screenshot",
+                            "browser_hover",
+                            "browser_run_code_unsafe",
+                        }
+                        should_try_grid_recovery = bool(
+                            recovery_record_name
+                            and recovery_requirements.get("detail_verification_required")
+                            and verification_state.get("submit_action_seen")
+                            and not verification_state.get("post_submit_evidence_seen")
+                            and action_name in recovery_action_candidates
+                            and not ActionExecutor._looks_like_detail_url(
+                                self._extract_page_url(latest_page_observation_text or "")
+                            )
+                            and not (
+                                action_name == "browser_click"
+                                and re.search(
+                                    r"\b(save|submit|publish|create|new)\b",
+                                    self._normalize_visible_option_label(current_label_raw),
+                                )
+                            )
+                        )
+                        if should_try_grid_recovery:
+                            grid_record_open_recovery_attempts += 1
+                            print(
+                                "Grid record recovery: trying to open saved record "
+                                f"'{recovery_record_name}' from visible table/list"
+                            )
+                            try:
+                                recovery_eval = await tools_dict["browser_evaluate"].ainvoke({
+                                    "function": self._build_open_record_from_grid_script(recovery_record_name)
+                                })
+                                await asyncio.sleep(1.0)
+                                recovery_snapshot = await session.call_tool("browser_snapshot", {})
+                                recovery_snapshot_text = str(recovery_snapshot)
+                                result_str = recovery_snapshot_text
+                                latest_page_observation_text = recovery_snapshot_text
+                                result_for_llm = compressor.compress(
+                                    recovery_snapshot_text,
+                                    site_type=site_type,
+                                    max_chars=max_snapshot_chars,
+                                    max_products=max_prod,
+                                )
+                                structured_ui_state = self._build_structured_ui_state(recovery_snapshot_text)
+                                if structured_ui_state:
+                                    result_for_llm += "\n\n" + structured_ui_state
+                                result_for_llm += (
+                                    "\n\nGRID RECORD OPEN RECOVERY: A generic table/list recovery attempted to open "
+                                    f'the saved record "{recovery_record_name}". '
+                                    f"Recovery result: {str(recovery_eval)[:800]}. "
+                                    "Use the fresh snapshot above. If a detail page is now visible, verify the required fields; "
+                                    "otherwise use any visible View/Edit/details control from the row. "
+                                    "If the detail page hides the saved values and an Edit Project button is visible, click its ref to inspect the fields; "
+                                    "do not output browser_click with an empty ACTION_INPUT."
+                                )
+                            except Exception as recovery_err:
+                                result_for_llm += (
+                                    "\n\nGRID RECORD OPEN RECOVERY FAILED: Could not automatically open the filtered record row. "
+                                    f"Reason: {recovery_err}. Continue with visible refs only; do not use coordinates."
+                                )
+
+                    if (
+                        not _skip_tool_execution
+                        and strict_done
+                        and verification_state.get("profile_kind") == "create"
+                        and "browser_type" in tools_dict
+                        and list_record_filter_recovery_attempts < 1
+                    ):
+                        list_requirements = self._create_post_submit_requirements(verification_state)
+                        if verification_state.get("created_record_name") and not list_requirements.get("record_name"):
+                            list_requirements = dict(list_requirements)
+                            list_requirements["record_name"] = verification_state.get("created_record_name", "")
+                        list_record_name = str(
+                            list_requirements.get("record_name")
+                            or list_requirements.get("project_name")
+                            or ""
+                        ).strip()
+                        list_recovery_action_candidates = {
+                            "browser_snapshot",
+                            "browser_wait_for",
+                            "browser_click",
+                            "browser_evaluate",
+                        }
+                        should_try_list_filter_recovery = bool(
+                            list_record_name
+                            and list_requirements.get("requires_saved_record")
+                            and not list_requirements.get("detail_verification_required")
+                            and verification_state.get("submit_action_seen")
+                            and not verification_state.get("post_submit_evidence_seen")
+                            and action_name in list_recovery_action_candidates
+                            and not ActionExecutor._looks_like_detail_url(
+                                self._extract_page_url(latest_page_observation_text or result_str or "")
+                            )
+                        )
+                        if should_try_list_filter_recovery:
+                            list_record_filter_recovery_attempts += 1
+                            ref_labels = self._extract_visible_ref_labels(latest_page_observation_text or result_str or "")
+                            search_ref = ""
+                            for ref, label in ref_labels.items():
+                                normalized_label = self._normalize_visible_option_label(label)
+                                if normalized_label == "search all columns":
+                                    search_ref = ref
+                                    break
+                            if not search_ref:
+                                for ref, label in ref_labels.items():
+                                    normalized_label = self._normalize_visible_option_label(label)
+                                    if (
+                                        "filter" in normalized_label
+                                        and any(token in normalized_label for token in ("name", "title", "project", "form"))
+                                    ):
+                                        search_ref = ref
+                                        break
+                            if search_ref:
+                                print(
+                                    "List evidence recovery: filtering for saved record "
+                                    f"'{list_record_name}' using ref {search_ref}"
+                                )
+                                try:
+                                    await tools_dict["browser_type"].ainvoke({
+                                        "ref": search_ref,
+                                        "target": search_ref,
+                                        "text": list_record_name,
+                                    })
+                                    await asyncio.sleep(0.8)
+                                    filter_snapshot = await session.call_tool("browser_snapshot", {})
+                                    filter_snapshot_text = str(filter_snapshot)
+                                    result_str = filter_snapshot_text
+                                    latest_page_observation_text = filter_snapshot_text
+                                    result_for_llm = compressor.compress(
+                                        filter_snapshot_text,
+                                        site_type=site_type,
+                                        max_chars=max_snapshot_chars,
+                                        max_products=max_prod,
+                                    )
+                                    structured_ui_state = self._build_structured_ui_state(filter_snapshot_text)
+                                    if structured_ui_state:
+                                        result_for_llm += "\n\n" + structured_ui_state
+                                    result_for_llm += (
+                                        "\n\nLIST RECORD FILTER RECOVERY: The runner filtered the visible list for "
+                                        f'"{list_record_name}" after Save because post-save proof was still missing. '
+                                        "Use the fresh snapshot above as the only evidence: if the matching row is visible, DONE is allowed for minimal verification; "
+                                        "if not, continue with visible refs to find the saved record."
+                                    )
+                                except Exception as recovery_err:
+                                    result_for_llm += (
+                                        "\n\nLIST RECORD FILTER RECOVERY FAILED: Could not filter the visible list for the saved record. "
+                                        f"Reason: {recovery_err}. Continue with visible refs and collect post-save proof before DONE."
+                                    )
+                            else:
+                                result_for_llm += (
+                                    "\n\nLIST RECORD FILTER RECOVERY: No visible global search or name/title filter was found. "
+                                    "Use the current visible refs to collect post-save proof before DONE."
+                                )
 
                     if action_name in ("browser_click", "browser_type", "browser_select_option") and isinstance(action_input, dict):
                         target_value = action_input.get("target") or action_input.get("ref") or action_input.get("selector")
@@ -3500,6 +4212,8 @@ Remember to respond in the exact format: Thought / Action / Target
                         open_combobox_trigger_ref = None
                         open_combobox_repeat_count = 0
                         open_combobox_option_refs = set()
+                    elif action_name == "browser_click" and current_ref and current_ref in open_combobox_option_refs:
+                        pass
                     elif action_name == "browser_click" and current_ref and current_ref != open_combobox_trigger_ref:
                         open_combobox_trigger_ref = None
                         open_combobox_repeat_count = 0
@@ -3529,9 +4243,9 @@ Remember to respond in the exact format: Thought / Action / Target
                                 "Inspect the visible fields and continue from this page instead of re-navigating."
                             )
                             if username:
-                                auth_note += f" Use the provided username exactly: {username}."
+                                auth_note += " Type __PERSONA_USERNAME__ in the username/email field."
                             if password:
-                                auth_note += " Use the provided password exactly as supplied in the credentials section."
+                                auth_note += " Type __PERSONA_PASSWORD__ in the password field."
                             auth_flow_state = self._extract_auth_flow_state(snap_str)
                             if (
                                 auth_flow_state.get("has_identity_input")
@@ -3687,17 +4401,18 @@ Remember to respond in the exact format: Thought / Action / Target
 
                             if is_logged_in:
                                 print("✅ Already logged in to Wall Street Survivor - skipping login")
-                                print(f"   Session active for: {credentials.get("username", "")}")
+                                print("   Session active for configured user")
                             # Check if this is a login page
                             elif ("login" in result_str.lower() and
                                   ("username" in result_str.lower() or "password" in result_str.lower() or
                                    "email" in result_str.lower() or "sign in" in result_str.lower())):
                                 print("🔐 Login form detected! Auto-filling credentials...")
-                                print(f"   Username: {credentials.get("username", "")}")
-                                print(f"   Password: {credentials.get("password", "")}")
+                                print("   Using configured username and password")
 
                                 try:
-                                    # Use browser_evaluate with JavaScript to fill form fields directly
+                                    # Use JSON literals so credential text cannot break the JS string.
+                                    username_json = json.dumps(credentials.get("username", ""))
+                                    password_json = json.dumps(credentials.get("password", ""))
                                     fill_script = f"""
                                     () => {{
                                         let filled = 0;
@@ -3710,7 +4425,7 @@ Remember to respond in the exact format: Thought / Action / Target
                                                            document.querySelector('input[name*="user"]');
                                         if (usernameInput) {{
                                             usernameInput.focus();
-                                            usernameInput.value = '{credentials.get("username", "")}';
+                                            usernameInput.value = {username_json};
                                             usernameInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
                                             usernameInput.dispatchEvent(new Event('change', {{ bubbles: true }}));
                                             filled++;
@@ -3721,13 +4436,13 @@ Remember to respond in the exact format: Thought / Action / Target
                                                            document.querySelector('input[name*="pass"]');
                                         if (passwordInput) {{
                                             passwordInput.focus();
-                                            passwordInput.value = '{credentials.get("password", "")}';
+                                            passwordInput.value = {password_json};
                                             passwordInput.dispatchEvent(new Event('input', {{ bubbles: true }}));
                                             passwordInput.dispatchEvent(new Event('change', {{ bubbles: true }}));
                                             filled++;
                                         }}
 
-                                        return {{ filled: filled, username: usernameInput?.value || 'not found', password: passwordInput?.value ? '***' : 'not found' }};
+                                        return {{ filled: filled, username: usernameInput ? 'filled' : 'not found', password: passwordInput?.value ? '***' : 'not found' }};
                                     }}
                                     """
 
@@ -3746,7 +4461,7 @@ Remember to respond in the exact format: Thought / Action / Target
                                         max_products=max_prod,
                                     )
                                     print(f"✓ Login form auto-filled successfully!")
-                                    result_for_llm += f"\n\n✓ CREDENTIALS AUTO-FILLED:\n   Username: {credentials.get("username", "")}\n   Password: ***\n\nNow click 'Log me in' button to complete login."
+                                    result_for_llm += "\n\n✓ CREDENTIALS AUTO-FILLED.\n\nNow click 'Log me in' button to complete login."
                                     
                                 except Exception as e:
                                     print(f"⚠ Auto-fill failed: {e}")
@@ -3967,6 +4682,11 @@ Remember to respond in the exact format: Thought / Action / Target
                         structured_ui_state = self._build_structured_ui_state(snap_str)
                         if structured_ui_state:
                             compressed += "\n\n" + structured_ui_state
+                        compressed = _cap_text(
+                            compressed,
+                            scroll_observation_max_chars,
+                            "scroll observation truncated",
+                        )
                         if (
                             open_combobox_option_refs
                             and self._observation_is_option_only(snap_str)
@@ -3985,6 +4705,11 @@ Remember to respond in the exact format: Thought / Action / Target
                             structured_ui_state = self._build_structured_ui_state(snap_str)
                             if structured_ui_state:
                                 compressed += "\n\n" + structured_ui_state
+                            compressed = _cap_text(
+                                compressed,
+                                scroll_observation_max_chars,
+                                "scroll observation truncated",
+                            )
                             compressed += (
                                 "\n\nDROPDOWN RECOVERY: The previous observation only showed open options. "
                                 "The dropdown was closed automatically so you can continue using fresh visible form-field refs."
@@ -4038,8 +4763,54 @@ Remember to respond in the exact format: Thought / Action / Target
                         else:
                             result_for_llm = compressed
 
-                    print(f"📤 Tool result ({len(result_str)} chars → {len(result_for_llm)} compressed):")
-                    print(result_for_llm[:500] + "...\n")
+                    print(f"📤 Tool result prepared ({len(result_str)} chars -> {len(result_for_llm)} compressed)")
+
+                    if not _skip_tool_execution and action_name == "browser_type" and isinstance(action_input, dict):
+                        typed_text = str(action_input.get("text") or action_input.get("value") or "").strip()
+                        typed_ref = str(
+                            action_input.get("ref")
+                            or action_input.get("target")
+                            or action_input.get("selector")
+                            or current_ref
+                            or ""
+                        ).strip()
+                        typed_label = (current_label_raw or "").strip()
+                        if not typed_label and typed_ref and latest_page_observation_text:
+                            typed_label = self._extract_visible_ref_labels(latest_page_observation_text).get(typed_ref, "")
+                        if typed_text and typed_ref:
+                            label_part = f' "{typed_label}"' if typed_label else ""
+                            display_text = str(_redact_runtime_secrets(typed_text, credentials))
+                            if "password" in typed_label.lower():
+                                display_text = "__PERSONA_PASSWORD__"
+                            display_text = display_text if len(display_text) <= 120 else display_text[:117] + "..."
+                            if "password" not in typed_label.lower():
+                                typed_field_values[typed_ref] = {
+                                    "label": typed_label or typed_ref,
+                                    "value": typed_text,
+                                }
+                                if strict_done and verification_state.get("profile_kind") == "create":
+                                    field_label = self._clean_verification_label(typed_label or typed_ref)
+                                    if field_label and not any(token in field_label.lower() for token in ("search", "filter")):
+                                        verification_state["pre_submit_values"] = self._merge_field_values(
+                                            verification_state.get("pre_submit_values") or [],
+                                            [{
+                                                "label": field_label,
+                                                "value": typed_text,
+                                                "control_type": "textbox",
+                                                "required": "*" in typed_label,
+                                            }],
+                                        )
+                                if (
+                                    strict_done
+                                    and verification_state.get("profile_kind") == "create"
+                                    and re.search(r"\b(project|form)\s+name\b", typed_label.lower())
+                                ):
+                                    verification_state["created_record_name"] = typed_text
+                            result_for_llm += (
+                                "\n\nINPUT VALUE ECHO: browser_type completed for"
+                                f"{label_part} ref={typed_ref} with value=\"{display_text}\". "
+                                "Treat this textbox as filled and move to the next required field unless a later validation error says it is empty."
+                            )
 
                     objective_reached = False
                     observed = f"{result_str}\n{result_for_llm}".lower()
@@ -4080,22 +4851,25 @@ Remember to respond in the exact format: Thought / Action / Target
                             )
                         )
                     if strict_done:
+                        verification_action_input = action_input
+                        if isinstance(action_input, dict) and current_label_raw:
+                            verification_action_input = dict(action_input)
+                            verification_action_input["_visible_label"] = current_label_raw
                         objective_reached = self._update_objective_verification(
                             verification_state,
                             result_str=result_str,
                             result_for_llm=result_for_llm,
                             action_name=action_name,
-                            action_input=action_input,
+                            action_input=verification_action_input,
                         ) or objective_reached
 
                     create_detail_success = bool(
                         verification_state.get("profile_kind") == "create"
                         and current_url_for_success
-                        and _re.search(r"/forms/form/[0-9a-f-]+", current_url_for_success, flags=_re.IGNORECASE)
+                        and ActionExecutor._looks_like_detail_url(current_url_for_success)
                         and (
-                            (action_name == "browser_click" and "save form" in observed)
-                            or "save form" in observed
-                            or "saved" in observed
+                            self._looks_like_commit_click_text(json.dumps(action_input, ensure_ascii=False))
+                            or re.search(r"\b(?:saved|published|submitted|created)\b", observed)
                         )
                     )
                     if create_detail_success:
@@ -4327,6 +5101,38 @@ Remember to respond in the exact format: Thought / Action / Target
                     result_str = result_for_llm
                     print(f"❌ Tool error: {e}")
 
+                result_for_llm = _cap_text(
+                    _redact_runtime_secrets(result_for_llm, credentials),
+                    observation_max_chars,
+                    "observation truncated",
+                )
+                safe_action_input = _redact_runtime_secrets(action_input, credentials)
+
+                with langfuse_observation(
+                    f"tool.{action_name}",
+                    as_type="tool",
+                    input={
+                        "step": step + 1,
+                        "action": action_name,
+                        "action_input": _redact_observability_payload(safe_action_input),
+                        "skip_tool_execution": _skip_tool_execution,
+                    },
+                    metadata={
+                        "result_chars": len(result_str or ""),
+                        "compressed_chars": len(result_for_llm or ""),
+                    },
+                ) as tool_observation:
+                    langfuse_update_observation(
+                        tool_observation,
+                        output=_short_observability_text(result_for_llm, limit=2500),
+                        level="ERROR" if str(result_for_llm or "").startswith("TOOL ERROR") else "DEFAULT",
+                        status_message=(
+                            _short_observability_text(result_for_llm, limit=500)
+                            if str(result_for_llm or "").startswith("TOOL ERROR")
+                            else None
+                        ),
+                    )
+
                 # BROWSER USE INTEGRATION — START
                 # Take screenshot on key steps to give LLM visual context
                 # Only on steps that change page content meaningfully
@@ -4336,14 +5142,23 @@ Remember to respond in the exact format: Thought / Action / Target
                     "browser_click",
                     "browser_type",
                 )
-                if _use_observation_images and action_name in visual_steps:
+                should_capture_vision = bool(
+                    _use_observation_images
+                    and action_name in visual_steps
+                    and vision_every_n_steps > 0
+                    and (
+                        action_name == "browser_navigate"
+                        or ((step + 1) % vision_every_n_steps == 0)
+                    )
+                )
+                if should_capture_vision:
                     try:
                         # Try Browser Use first (preferred for screenshots)
                         if bu_browser is not None:
                             try:
                                 self._last_screenshot = await self._capture_sandbox_screenshot(bu_browser)
                                 if self._last_screenshot:
-                                    print(f"👁️  Vision: screenshot captured (Browser Use)")
+                                    print(f"👁️  Vision: screenshot captured ")
                             except Exception as e:
                                 print(f"⚠ Browser Use screenshot failed: {e}")
                                 self._last_screenshot = None
@@ -4385,6 +5200,23 @@ Remember to respond in the exact format: Thought / Action / Target
 
                 # ── Feed observation back ──────────────────────
                 # BROWSER USE INTEGRATION — START
+                if strict_done and verification_state.get("profile_kind") == "create":
+                    requirements = self._create_post_submit_requirements(verification_state)
+                    if verification_state.get("created_record_name") and not requirements.get("record_name"):
+                        requirements = dict(requirements)
+                        requirements["record_name"] = verification_state.get("created_record_name", "")
+                    if (
+                        requirements.get("required")
+                        and verification_state.get("submit_action_seen")
+                        and not verification_state.get("post_submit_evidence_seen")
+                    ):
+                        result_for_llm += self._create_post_submit_guidance(requirements)
+                        result_for_llm = _cap_text(
+                            result_for_llm,
+                            observation_max_chars,
+                            "observation truncated",
+                        )
+
                 observation_text = (
                     f"OBSERVATION ({action_name}):\n"
                     f"{result_for_llm}\n\n"
@@ -4393,7 +5225,7 @@ Remember to respond in the exact format: Thought / Action / Target
                 )
                 # VISION MODE — START
                 vision_image_attached = False
-                if self._last_screenshot and _use_observation_images:
+                if self._last_screenshot and should_capture_vision:
                     messages.append(HumanMessage(
                         content=[
                             {"type": "text", "text": observation_text},
@@ -4415,15 +5247,21 @@ Remember to respond in the exact format: Thought / Action / Target
 
                 steps_detail.append({
                     "step": step + 1,
-                    "thought": ai_text,
+                    "thought": _redact_runtime_secrets(ai_text, credentials),
                     "action": action_name,
-                    "input": action_input,
+                    "input": safe_action_input,
                     "vision_image_attached": vision_image_attached,
-                    "result_preview": result_str[:1000],
+                    "result_state_key": ActionExecutor._stable_result_state_key(result_str),
+                    "result_preview": result_for_llm[:1000],
                 })
 
                 if objective_reached and (strict_done or verification_state.get("profile_kind") == "create"):
                     print("✅ Objective reached from observations — stopping run")
+                    if "browser_close" in tools_dict:
+                        try:
+                            await tools_dict["browser_close"].ainvoke({})
+                        except Exception:
+                            pass
                     await _close_sandbox_if_needed()
                     return {
                         "status": "completed",
@@ -4439,6 +5277,18 @@ Remember to respond in the exact format: Thought / Action / Target
             # BROWSER USE INTEGRATION — START
             await _close_sandbox_if_needed()
             # BROWSER USE INTEGRATION — END
+            if (
+                strict_done
+                and verification_state.get("profile_kind") == "create"
+                and verification_state.get("submit_action_seen")
+                and not verification_state.get("post_submit_evidence_seen")
+            ):
+                return {
+                    "status": "verification_incomplete",
+                    "response": "Save was attempted, but required post-save evidence was not collected.",
+                    "steps": max_steps,
+                    "steps_detail": steps_detail,
+                }
             return {
                 "status": "max_steps_reached",
                 "response": "Max steps reached",

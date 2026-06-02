@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react'
+import { API_BASE } from './config'
+
+type ParsedInput = Record<string, unknown>
 
 type TraceEntry = {
   timestamp: number
@@ -8,15 +11,13 @@ type TraceEntry = {
   description?: string
   action: string
   target: string | null
-  parsed_input?: Record<string, any>
+  parsed_input?: ParsedInput
   is_error: boolean
 }
 
 type TraceViewerProps = {
   runId: string
 }
-
-const API_BASE = 'http://localhost:5000/api'
 
 /**
  * Extract field name from thought text using common patterns
@@ -56,6 +57,10 @@ function extractElementFromThought(thought: string): string | null {
   return null
 }
 
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
 /**
  * Format action step with human-readable description
  * Primarily uses thought/description field, with fallback to parsed JSON
@@ -64,14 +69,17 @@ function formatActionStep(
   action: string,
   target: string | null,
   description?: string,
-  parsedInput?: Record<string, any>,
+  parsedInput?: ParsedInput,
 ): string {
-  let parsed: any = parsedInput
+  let parsed: ParsedInput | null | undefined = parsedInput
   
   // If no parsedInput provided, try to parse target
   if (!parsed && target) {
     try {
-      parsed = JSON.parse(target)
+      const decoded: unknown = JSON.parse(target)
+      parsed = decoded && typeof decoded === 'object' && !Array.isArray(decoded)
+        ? decoded as ParsedInput
+        : null
     } catch {
       parsed = null
     }
@@ -79,7 +87,7 @@ function formatActionStep(
 
   switch (action) {
     case 'browser_navigate': {
-      const url = parsed?.url
+      const url = asString(parsed?.url)
       if (url) return `Navigating to ${url}`
       if (description) return description.substring(0, 80)
       return 'Navigating to website'
@@ -97,7 +105,7 @@ function formatActionStep(
       return 'Reading page content'
 
     case 'browser_type': {
-      const text = parsed?.text || ''
+      const text = asString(parsed?.text)
       const fieldName = description ? extractFieldNameFromThought(description) : null
       if (text && fieldName) return `Typing '${text}' into ${fieldName}`
       if (text && description) return `Typing '${text}' into field`
@@ -118,15 +126,17 @@ function formatActionStep(
       const values = parsed?.values || parsed?.value
       const valueStr = Array.isArray(values) ? values[0] : values
       const fieldName = description ? extractFieldNameFromThought(description) : null
+      const selectedValue = asString(valueStr)
       
-      if (valueStr && fieldName) return `Selecting '${valueStr}' in ${fieldName}`
-      if (valueStr) return `Selecting '${valueStr}'`
+      if (selectedValue && fieldName) return `Selecting '${selectedValue}' in ${fieldName}`
+      if (selectedValue) return `Selecting '${selectedValue}'`
       if (description) return description.substring(0, 80)
       return 'Selecting option'
     }
 
     case 'browser_fill_form': {
-      const fieldCount = parsed?.fields?.length || 0
+      const fields = parsed?.fields
+      const fieldCount = Array.isArray(fields) ? fields.length : 0
       if (fieldCount > 0) return `Filling ${fieldCount} form field${fieldCount !== 1 ? 's' : ''}`
       return 'Filling form fields'
     }
@@ -135,7 +145,7 @@ function formatActionStep(
       return 'Handling dialog popup'
 
     case 'browser_press_key': {
-      const key = parsed?.key
+      const key = asString(parsed?.key)
       if (key) return `Pressing ${key} key`
       return 'Pressing key'
     }

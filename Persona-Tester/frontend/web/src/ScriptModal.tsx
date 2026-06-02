@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { API_BASE } from './config'
 import './ScriptModal.css'
-
-const API_BASE = 'http://localhost:5000/api'
 
 type Scenario = {
   name: string
@@ -18,6 +17,8 @@ export interface ScriptRunResult {
   generated_script: string
   execution_log?: unknown[]
   steps_detail?: unknown[]
+  langfuse_trace_id?: string
+  langfuse_trace_url?: string | null
   error_message: string | null
   duration_ms: number
   screenshot_base64: string | null
@@ -33,6 +34,7 @@ interface ScriptModalProps {
   personaName: string
   browserName: string
   durationMs: number
+  langfuseTraceUrl?: string | null
   errorMessage?: string | null
   screenshotBase64?: string | null
   onClose: () => void
@@ -87,6 +89,7 @@ export function ScriptModal({
   personaName,
   browserName,
   durationMs,
+  langfuseTraceUrl,
   errorMessage,
   screenshotBase64,
   onClose,
@@ -132,6 +135,7 @@ export function ScriptModal({
   const busy = saving || running
   const safeDurationMs = Number.isFinite(durationMs) ? durationMs : 0
   const isSuccessful = status === 'success' || status === 'completed'
+  const hasLangfuseTrace = Boolean(langfuseTraceUrl)
 
   const handleCopyScript = async () => {
     try {
@@ -273,6 +277,16 @@ export function ScriptModal({
             >
               {running ? 'Running…' : isDirty ? 'Save & Run' : 'Run'}
             </button>
+            {hasLangfuseTrace && (
+              <button
+                className="script-action-btn script-action-langfuse"
+                onClick={() => window.open(langfuseTraceUrl || '', '_blank', 'noopener,noreferrer')}
+                title="Open this run trace in Langfuse"
+                disabled={busy}
+              >
+                Open Langfuse
+              </button>
+            )}
             <button className="script-action-btn" onClick={handleCopyScript} title="Copy to clipboard" disabled={busy}>
               Copy
             </button>

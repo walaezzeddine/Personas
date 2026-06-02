@@ -320,7 +320,7 @@ Produce a JSON object with EXACTLY this shape:
             lines.append("**Behavior patterns:** " + "; ".join(str(p) for p in patterns[:4]))
         creds = persona.get("credentials") or {}
         if creds.get("username") and creds.get("password"):
-            lines.append(f"**Login credentials (use EXACTLY):** username=`{creds['username']}`, password=`{creds['password']}`")
+            lines.append("**Login credentials:** use runtime placeholders `__PERSONA_USERNAME__` and `__PERSONA_PASSWORD__`.")
         return "\n".join(lines)
 
     @staticmethod

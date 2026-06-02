@@ -141,22 +141,22 @@ def build_system_prompt(user: dict, scenario: dict = None) -> str:
 ## 🔐 LOGIN CREDENTIALS - CRITICAL - MUST USE EXACTLY AS PROVIDED
 🚨 THESE ARE YOUR ONLY VALID CREDENTIALS - DO NOT GENERATE OR CHANGE THEM 🚨
 
-Username: {username}
-Password: {password}
+Username placeholder: __PERSONA_USERNAME__
+Password placeholder: __PERSONA_PASSWORD__
 
 ⚠️ CRITICAL INSTRUCTIONS - YOU MUST FOLLOW:
 1. You will find a login form on the website
-2. In the USERNAME field, type EXACTLY: {username}
-3. In the PASSWORD field, type EXACTLY: {password}
+2. In the USERNAME field, type __PERSONA_USERNAME__
+3. In the PASSWORD field, type __PERSONA_PASSWORD__
 4. Click the "Log me in" or "Login" button
 5. NEVER generate fake credentials
 6. NEVER try to register or create account
 7. NEVER change these credentials
-8. Use {username} and {password} - these are HARDCODED and FINAL
+8. Use the runtime placeholders only; the raw secret values are not exposed in this prompt.
 
 If you see a form asking for credentials, STOP and think:
-- Username field should have: {username}
-- Password field should have: {password}
+- Username field should have: __PERSONA_USERNAME__
+- Password field should have: __PERSONA_PASSWORD__
 - If the page shows only the username/email field and a visible "Next" or "Continue" button, click that button after entering the username/email.
 - Do NOT try to type the password until a password field is actually visible.
 
@@ -261,6 +261,8 @@ Adapt them to the actual site state instead of forcing one brittle path.
     strategy_section = ""
     if strategy_text:
         strategy_section = f"\n\n## 🎯 NAVIGATION STRATEGY (FOLLOW THESE STEPS):\n{strategy_text}\n"
+
+    combobox_select_example = '{"ref": "<combobox ref>", "values": ["<option label>"]}'
     
     prompt = f"""═══════════════════════════════════════════════════════════════
                         PERSONA SIMULATION SYSTEM
@@ -343,6 +345,15 @@ Important behavioral rules:
 - If you see "ref=e###" in snapshots: These are element references - click them!
 - If a page seems stuck: Try scrolling down or using browser_evaluate to trigger JavaScript
 - Maximum 3 retries with different approaches before abandoning
+
+FORM-FILLING GUIDANCE (generic, applies to any site with required-field forms):
+- After every action, inspect the FORM CONTROLS section. Each entry shows `label ref=eXX` and, when filled, `value="..."`.
+- A required field is anything labeled with a trailing `*`. A required field is unfilled when it has no `value="..."` or its value is literally `"Select an option"` / empty.
+- Before submitting/saving, every required field MUST have a real value. If validation seems to fail silently (modal stays open, no toast), assume a required field is still empty and re-check the FORM CONTROLS list.
+- For textboxes: use `browser_type`. After typing, the next snapshot's FORM CONTROLS should show `value="<your text>"`. If a confirmation like "TYPED CONFIRMED" appears, trust it — do NOT retype the same field.
+- For custom comboboxes (anything labeled `combobox` in FORM CONTROLS): pass the desired option label inside `browser_select_option {combobox_select_example}`. The runtime opens the dropdown, finds the matching option, and commits it for you. You will see either `COMBOBOX COMMITTED ✓` (done) or `COMBOBOX OPEN ✓` with an option list (then click the matching option ref). Either way, do NOT press ArrowDown/Enter blindly — that often selects the wrong option.
+- After selecting any combobox option, take a snapshot. Refs across the whole form often shift on commit, and a previously-hidden required field may have appeared (common when a parent dropdown gates a child dropdown).
+- Never invent option labels that aren't visible. If your desired value isn't among the listed options, choose the closest visible one.
 
 IMPORTANT — MODAL / POPUP FEEDBACK:
 - After clicking an 'Add to cart' button, the site may show a confirmation modal popup.

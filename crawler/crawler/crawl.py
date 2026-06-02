@@ -95,17 +95,45 @@ def _task_requires_creation(task: str) -> bool:
     return any(marker in lowered for marker in ["create", "new", "add", "build", "submit", "publish"])
 
 
+def _task_requires_targeted_flow(task: str) -> bool:
+    lowered = str(task or "").lower()
+    return any(
+        marker in lowered
+        for marker in [
+            "create", "new", "add", "build", "submit", "publish",
+            "assign", "assignment", "applicant", "project", "user", "users",
+        ]
+    )
+
+
+def _task_is_assignment(task: str) -> bool:
+    lowered = str(task or "").lower()
+    return any(marker in lowered for marker in ["assign", "assignment"]) and any(
+        marker in lowered for marker in ["project", "user", "applicant"]
+    )
+
+
 def _task_target_hints(task: str) -> list[str]:
     lowered = str(task or "").lower()
     hints: list[str] = []
+    if "funding" in lowered or "round" in lowered:
+        hints.extend(["funding", "round", "rounds"])
     if "form" in lowered:
         hints.extend(["form", "forms", "builder"])
     if "user" in lowered:
         hints.extend(["user", "users"])
     if "project" in lowered:
         hints.extend(["project", "projects"])
+    if "document" in lowered or "upload" in lowered or "file" in lowered:
+        hints.extend(["document", "documents", "upload", "file"])
+    if "organisation" in lowered or "organization" in lowered:
+        hints.extend(["organisation", "organization"])
     if "report" in lowered:
         hints.extend(["report", "reports"])
+    if "assign" in lowered:
+        hints.extend(["assign", "assignment", "actions"])
+    if "applicant" in lowered:
+        hints.extend(["applicant"])
     return hints or ["create", "new", "add"]
 
 
@@ -113,20 +141,61 @@ def _score_task_candidate(url: str, content: str, task: str) -> int:
     lowered_url = str(url or "").lower()
     lowered_content = str(content or "").lower()
     score = 0
+    creation_task = _task_requires_creation(task)
+    assignment_task = _task_is_assignment(task)
     for hint in _task_target_hints(task):
         if hint in lowered_url:
             score += 5
         if hint in lowered_content:
             score += 2
-    if "create" in lowered_url or "new" in lowered_url:
+    if creation_task and ("create" in lowered_url or "new" in lowered_url):
         score += 6
+    if assignment_task:
+        if any(token in lowered_url for token in ["/projects", "/users"]):
+            score += 6
+        if any(token in lowered_content for token in ["actions", "assign", "project", "user", "users"]):
+            score += 3
     return score
 
 
 def _guess_task_seed_urls(base_url: str, task: str) -> list[str]:
     base = base_url.rstrip("/")
     guesses: list[str] = []
-    if "form" in str(task or "").lower():
+    lowered = str(task or "").lower()
+    if _task_is_assignment(task):
+        guesses.extend([
+            f"{base}/projects",
+            f"{base}/users",
+            f"{base}/projects/list",
+            f"{base}/projects/manage",
+        ])
+    if "project" in lowered:
+        guesses.extend([
+            f"{base}/projects",
+            f"{base}/projects/new",
+            f"{base}/projects/create",
+            f"{base}/project",
+        ])
+    if "funding" in lowered or "round" in lowered:
+        guesses.extend([
+            f"{base}/funding-rounds",
+            f"{base}/funding-rounds/new",
+            f"{base}/funding-rounds/create",
+            f"{base}/rounds",
+        ])
+    if "user" in lowered:
+        guesses.extend([
+            f"{base}/users",
+            f"{base}/users/new",
+            f"{base}/users/create",
+        ])
+    if "document" in lowered or "upload" in lowered or "file" in lowered:
+        guesses.extend([
+            f"{base}/documents",
+            f"{base}/projects/documents",
+            f"{base}/uploads",
+        ])
+    if "form" in lowered:
         guesses.extend([
             f"{base}/forms",
             f"{base}/forms/create",
@@ -365,7 +434,7 @@ async def _capture_task_specific_pages(
 ) -> list[dict[str, Any]]:
     logger = logging.getLogger("authenticated_crawler")
     task = str((config.get("task") or {}).get("objective") or "").strip()
-    if not _task_requires_creation(task):
+    if not _task_requires_targeted_flow(task):
         return []
 
     logger.info("🎯 Task-aware crawl enabled for objective: %s", task)
@@ -379,10 +448,16 @@ async def _capture_task_specific_pages(
     candidate_urls.extend(_guess_task_seed_urls(config["site"]["base_url"], task))
     candidate_urls = list(dict.fromkeys(url for url in candidate_urls if url))
 
-    click_patterns = [
-        re.compile(pattern, re.IGNORECASE)
-        for pattern in [r"\bcreate\b", r"\bnew\b", r"\badd\b", r"\bbuild\b"]
-    ]
+    if _task_is_assignment(task):
+        click_patterns = [
+            re.compile(pattern, re.IGNORECASE)
+            for pattern in [r"\bassign\b", r"\buser\b", r"\busers\b", r"\bmanage\b", r"\bedit\b"]
+        ]
+    else:
+        click_patterns = [
+            re.compile(pattern, re.IGNORECASE)
+            for pattern in [r"\bcreate\b", r"\bnew\b", r"\badd\b", r"\bbuild\b"]
+        ]
 
     captured: list[dict[str, Any]] = []
 
@@ -393,14 +468,39 @@ async def _capture_task_specific_pages(
             page = await context.new_page()
             page.set_default_timeout(5000)
 
-            for candidate_url in candidate_urls[:5]:
+            for candidate_url in candidate_urls[:8]:
                 try:
                     logger.info("🔎 Task-aware probe: %s", candidate_url)
                     await page.goto(candidate_url, wait_until="domcontentloaded", timeout=30000)
                     await page.wait_for_timeout(1500)
                     direct_snapshot = await _extract_task_snapshot(page)
                     direct_text = str(direct_snapshot.get("content") or "").lower()
-                    if (
+                    if _task_is_assignment(task):
+                        if any(token in direct_text for token in ["project", "projects", "actions", "assign", "user", "users"]):
+                            direct_snapshot["url"] = f"{direct_snapshot['url']}#task-direct"
+                            direct_snapshot["trigger_text"] = "direct task route"
+                            captured.append(direct_snapshot)
+                    elif any(token in candidate_url.lower() for token in ["/projects", "/funding-rounds", "/users", "/documents"]):
+                        if any(
+                            token in direct_text
+                            for token in [
+                                "create",
+                                "new",
+                                "save",
+                                "project",
+                                "funding",
+                                "user",
+                                "document",
+                                "upload",
+                                "organisation",
+                                "organization",
+                                "type",
+                            ]
+                        ):
+                            direct_snapshot["url"] = f"{direct_snapshot['url']}#task-direct"
+                            direct_snapshot["trigger_text"] = "direct task route"
+                            captured.append(direct_snapshot)
+                    elif (
                         any(token in candidate_url.lower() for token in ["/create", "/new", "builder"])
                         and any(token in direct_text for token in ["name", "description", "save", "submit", "required", "field"])
                     ):
@@ -436,6 +536,17 @@ async def _capture_task_specific_pages(
                             snapshot["url"] = f"{snapshot['url']}#task-flow"
                         snapshot["trigger_text"] = text[:120]
                         captured.append(snapshot)
+                        if _task_is_assignment(task):
+                            # For assignment tasks, keep both the list page and the opened workflow page when available.
+                            deduped: list[dict[str, Any]] = []
+                            seen_urls: set[str] = set()
+                            for item in captured:
+                                normalized_url = str(item.get("url") or "")
+                                if normalized_url in seen_urls:
+                                    continue
+                                seen_urls.add(normalized_url)
+                                deduped.append(item)
+                            return deduped
                         return captured
                     except Exception:
                         continue
@@ -470,6 +581,10 @@ async def crawl_full_site(config: dict, auth_state_path: str) -> list:
 
     visited = set()
     queue = [base_url]
+    task = str((config.get("task") or {}).get("objective") or "").strip()
+    for guessed in _guess_task_seed_urls(base_url, task):
+        if guessed not in queue:
+            queue.append(guessed)
     results = []
 
     async with AsyncWebCrawler(config=browser_config) as crawler:

@@ -4,13 +4,18 @@ site:
   wait_after_login: "**"
   spa_seed_routes:
     - "/"
+    - "/projects"
+    - "/users"
+    - "/funding-rounds"
+    - "/documents"
+    - "/forms"
   max_pages: 200
   timeout_per_page: 45
 
 llm:
   provider: "groq"
   model: "meta-llama/llama-4-scout-17b-16e-instruct"
-  temperature: 1.0
+  temperature: 0.2
 
 auth:
   headless: false

@@ -1,5 +1,8 @@
 import { useState, useEffect } from 'react'
 import './TestConfigurationWizard.css'
+import { API_BASE } from './config'
+import { getDisplayPersonaName, getDisplayPersonaTitle } from './utils/personaDisplay'
+import type { PersonaData } from './types'
 
 interface DemographicField {
   id: string
@@ -14,70 +17,6 @@ interface DemographicValue {
   weight: number
 }
 
-interface PersonaData {
-  id: string
-  nom: string
-  persona_title?: string
-  persona_type?: string
-  general_description?: string
-  description?: string
-  objectif: string
-  device?: string
-  vitesse_navigation?: string
-  sensibilite_prix?: string
-  tolerance_erreurs?: string
-  patience_attente_sec?: number
-  style_navigation?: string
-  comportements_specifiques?: string[]
-  motivation_principale?: string
-  douleurs?: string[]
-  behavioral_profile?: {
-    summary?: string
-    navigation_pattern?: string
-    decision_style?: string
-    exploration_depth?: string
-    friction_tolerance?: string
-    attention_style?: string
-    exit_behavior?: string
-    risk_appetite?: string
-    patience_pattern?: string
-    quitting_rule?: string
-    detail_focus?: string
-    confidence_threshold?: string
-  }
-  quality_score?: number
-  quality_scores?: {
-    realism?: number
-    task_fit?: number
-    grounding?: number
-    uniqueness?: number
-  }
-}
-
-function getDisplayPersonaName(value?: string | null): string {
-  if (!value) return 'Unknown'
-  const normalized = value.replace(/\s+/g, ' ').trim()
-  const stripped = normalized.replace(/\s*[-–—]\s*(?:Navigateur|Acheteur|Client|Voyageur)\b.*$/i, '')
-  return stripped.replace(/\s*[-–—].*$/i, '').trim()
-}
-
-function getDisplayPersonaTitle(persona: PersonaData): string {
-  const candidates = [
-    persona.persona_title,
-    persona.persona_type,
-    persona.behavioral_profile?.summary,
-    persona.general_description,
-    persona.description,
-  ]
-
-  for (const candidate of candidates) {
-    if (candidate && candidate.trim()) {
-      return candidate.trim()
-    }
-  }
-
-  return 'Generated persona'
-}
 
 function getDecisionStyle(persona: PersonaData): string {
   const candidates = [
@@ -115,6 +54,7 @@ interface WizardState {
   url: string
   numParticipants: number
   participantTask: string
+  gherkinText: string
   examplePersona: string
   demographics: DemographicField[]
   useAuthenticatedCrawler: boolean
@@ -133,6 +73,7 @@ export function TestConfigurationWizard({ onComplete, onCancel }: Props) {
     url: 'https://www.booking.com',
     numParticipants: 20,
     participantTask: 'Book a hotel for a weekend trip',
+    gherkinText: '',
     examplePersona:
       'Persona: Clara\nBackground: Clara is a PhD student in Computer Science at a top university...',
     useAuthenticatedCrawler: false,
@@ -168,17 +109,17 @@ export function TestConfigurationWizard({ onComplete, onCancel }: Props) {
     if (sessionId && currentStep === 4 && generatedPersonas.length === 0) {
       const fetchPersonas = async () => {
         try {
-          const response = await fetch(`http://localhost:5000/api/test-config/status/${sessionId}`)
+          const response = await fetch(`${API_BASE}/test-config/status/${sessionId}`)
           if (response.ok) {
             const data = await response.json()
             if (data.personas) {
-              console.log('📊 Fetched personas from session:', data.personas)
+
               // Map session personas to PersonaData format if needed
               setGeneratedPersonas(data.personas as PersonaData[])
             }
           }
         } catch (err) {
-          console.log('⚠️ Could not fetch personas:', err)
+          console.warn('Could not refresh generated personas for session', err)
         }
       }
       fetchPersonas()
@@ -217,10 +158,11 @@ export function TestConfigurationWizard({ onComplete, onCancel }: Props) {
     }
 
     if (formData.useAuthenticatedCrawler) {
-      if (!formData.username.trim()) {
+      const usesEnvCredentials = isPortalQaUrl(formData.url)
+      if (!usesEnvCredentials && !formData.username.trim()) {
         newErrors.username = 'Username is required for authenticated crawl'
       }
-      if (!formData.password.trim()) {
+      if (!usesEnvCredentials && !formData.password.trim()) {
         newErrors.password = 'Password is required for authenticated crawl'
       }
     }
@@ -267,6 +209,7 @@ export function TestConfigurationWizard({ onComplete, onCancel }: Props) {
         url: '',
         numParticipants: 20,
         participantTask: '',
+        gherkinText: '',
         examplePersona: '',
         useAuthenticatedCrawler: false,
         username: '',
@@ -427,14 +370,15 @@ export function TestConfigurationWizard({ onComplete, onCancel }: Props) {
 
     try {
       const endpoint = formData.useAuthenticatedCrawler
-        ? 'http://localhost:5000/api/test-config-authenticated'
-        : 'http://localhost:5000/api/test-config'
+        ? `${API_BASE}/test-config-authenticated`
+        : `${API_BASE}/test-config`
 
       const payload = formData.useAuthenticatedCrawler
         ? {
             url: formData.url,
             numParticipants: formData.numParticipants,
             participantTask: formData.participantTask,
+            gherkinText: formData.gherkinText,
             examplePersona: formData.examplePersona,
             demographics: formData.demographics,
             username: formData.username,
@@ -454,26 +398,19 @@ export function TestConfigurationWizard({ onComplete, onCancel }: Props) {
       }
 
       const result = await response.json()
-      console.log('✅ API Response:', result)
 
       setSubmitMessage('✓ Configuration saved and personas generated!')
 
-      // Store session ID for later reference
       if (result.session_id) {
         setSessionId(result.session_id)
       }
 
-      // Extract and store personas from result
       if (result.personas && Array.isArray(result.personas) && result.personas.length > 0) {
-        console.log('📊 Setting personas:', result.personas)
         setGeneratedPersonas(result.personas)
-        // Move to step 4 after a small delay to ensure state update
         setTimeout(() => {
           setCurrentStep(4)
         }, 100)
       } else {
-        // Still move to step 4 even if personas aren't in response
-        console.log('⚠️ No personas in response, moving to step 4 anyway')
         setCurrentStep(4)
       }
 
@@ -610,7 +547,7 @@ export function TestConfigurationWizard({ onComplete, onCancel }: Props) {
                       }))
                     }
                   />
-                  Use authenticated crawler (login required)
+                  Use authenticated crawler (login discovered from target URL)
                 </label>
               </div>
 
@@ -654,6 +591,19 @@ export function TestConfigurationWizard({ onComplete, onCancel }: Props) {
                     handleInputChange('examplePersona', e.target.value)
                   }
                   rows={6}
+                />
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="gherkinText">Gherkin Feature or Scenario</label>
+                <textarea
+                  id="gherkinText"
+                  placeholder="Feature: ...&#10;&#10;Scenario: ...&#10;Given ...&#10;When ...&#10;Then ..."
+                  value={formData.gherkinText}
+                  onChange={(e) =>
+                    handleInputChange('gherkinText', e.target.value)
+                  }
+                  rows={10}
                 />
               </div>
             </div>
@@ -835,6 +785,15 @@ export function TestConfigurationWizard({ onComplete, onCancel }: Props) {
                   </pre>
                 </div>
               )}
+
+              {formData.gherkinText && (
+                <div className="review-section">
+                  <h3>Gherkin Scenario</h3>
+                  <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                    {formData.gherkinText}
+                  </pre>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1012,6 +971,18 @@ function isValidUrl(url: string): boolean {
   try {
     new URL(url)
     return true
+  } catch {
+    return false
+  }
+}
+
+function isPortalQaUrl(url: string): boolean {
+  if (!url.trim()) return false
+  try {
+    const candidate = url.startsWith('http://') || url.startsWith('https://')
+      ? url
+      : `https://${url}`
+    return new URL(candidate).hostname.toLowerCase() === 'portal-qa.talansm.com'
   } catch {
     return false
   }

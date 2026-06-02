@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import './App.css'
-import { TraceViewer } from './TraceViewer'
 import { TestConfigurationWizard } from './TestConfigurationWizard'
 import { PersonaDetailModal } from './PersonaDetailModal'
 import { ScriptModal } from './ScriptModal'
 import { PlaywrightHistory } from './PlaywrightHistory'
 import { CheckActionsModal } from './CheckActionsModal'
 import type { ActionsLoadResult } from './CheckActionsModal'
+import { API_BASE } from './config'
+import { getDisplayPersonaName, getDisplayPersonaTitle } from './utils/personaDisplay'
+import type { PersonaData } from './types'
 
 type Stats = {
   websites: number
@@ -26,78 +28,6 @@ type Website = {
   created_at: string
 }
 
-type Persona = {
-  id: string
-  name?: string
-  nom?: string
-  persona_title?: string
-  persona_type?: string
-  speed?: string
-  vitesse_navigation?: string
-  device: string
-  website_domain?: string
-  website_id?: string
-  objective?: string
-  objectif?: string
-  is_active?: boolean
-  sensibilite_prix?: string
-  tolerance_erreurs?: string
-  patience_attente_sec?: number
-  style_navigation?: string
-  comportements_specifiques?: string[]
-  motivation_principale?: string
-  douleurs?: string[]
-  actions_site?: string[]
-  scenario?: {
-    name?: string
-    objectif?: string
-    description?: string
-    key_actions?: string[]
-    success_criteria?: string[]
-  }
-  patterns_comportement?: string[]
-  exploration_fonctionnalites?: string[]
-  general_description?: string
-  description?: string
-  behavioral_profile?: {
-    summary?: string
-  }
-}
-
-function getDisplayPersonaName(value?: string | null): string {
-  if (!value) return 'Unknown'
-  const normalized = value.replace(/\s+/g, ' ').trim()
-  const stripped = normalized.replace(/\s*[-–—]\s*(?:Navigateur|Acheteur|Client|Voyageur)\b.*$/i, '')
-  return stripped.replace(/\s*[-–—].*$/i, '').trim()
-}
-
-function getDisplayPersonaTitle(persona: Persona): string {
-  const candidates = [
-    persona.persona_title,
-    persona.persona_type,
-    persona.behavioral_profile?.summary,
-    persona.general_description,
-    persona.description,
-  ]
-
-  for (const candidate of candidates) {
-    if (candidate && candidate.trim()) {
-      return candidate.trim()
-    }
-  }
-
-  return getDisplayPersonaName(persona.nom || persona.name)
-}
-
-type Run = {
-  id: string
-  persona_name: string
-  website: string
-  status: string
-  steps_count: number
-  duration: number | null
-}
-
 type GenerateResponse = {
   success: boolean
   personas_generated: number
@@ -111,6 +41,8 @@ type PlaywrightRunResponse = {
   generated_script: string
   execution_log?: unknown[]
   steps_detail?: unknown[]
+  langfuse_trace_id?: string
+  langfuse_trace_url?: string | null
   error_message: string | null
   duration_ms?: number
   has_screenshot: boolean
@@ -133,12 +65,12 @@ type PlaywrightExecution = {
   browser_name: string
   status: string
   execution_log: unknown[]
+  langfuse_trace_id?: string
+  langfuse_trace_url?: string | null
   error_message: string | null
   screenshot_base64: string | null
   duration_ms: number
 }
-
-const API_BASE = 'http://localhost:5000/api'
 
 function extractApiErrorMessage(payload: unknown, fallback: string): string {
   if (!payload || typeof payload !== 'object') {
@@ -169,13 +101,11 @@ function App() {
   const [view, setView] = useState<View>('dashboard')
   const [stats, setStats] = useState<Stats | null>(null)
   const [websites, setWebsites] = useState<Website[]>([])
-  const [personas, setPersonas] = useState<Persona[]>([])
-  const [runs, setRuns] = useState<Run[]>([])
+  const [personas, setPersonas] = useState<PersonaData[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
   const [showWizard, setShowWizard] = useState(false)
-  const [selectedPersona, setSelectedPersona] = useState<Persona | null>(null)
+  const [selectedPersona, setSelectedPersona] = useState<PersonaData | null>(null)
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false)
 
   // Playwright state
@@ -187,15 +117,17 @@ function App() {
   const [pwRunMessage, setPwRunMessage] = useState('')
 
   // Actions + script generation workflow state
-  const [actionsPersona, setActionsPersona] = useState<Persona | null>(null)
+  const [actionsPersona, setActionsPersona] = useState<PersonaData | null>(null)
   const [actionsModalOpen, setActionsModalOpen] = useState(false)
   const [actionsModalMode, setActionsModalMode] = useState<'generate' | 'check'>('generate')
   // persona_ids for which a Playwright script has already been generated
   const [personasWithScript, setPersonasWithScript] = useState<Set<string>>(new Set())
   // currently-in-flight script generation — drives the "generating..." banner
   const [generatingScriptForId, setGeneratingScriptForId] = useState<string | null>(null)
+  const [deletingPersonaId, setDeletingPersonaId] = useState<string | null>(null)
   const [workflowMessage, setWorkflowMessage] = useState('')
   const [workflowError, setWorkflowError] = useState('')
+  const [showAllPersonas, setShowAllPersonas] = useState(false)
 
   const [url, setUrl] = useState('https://www.booking.com')
   const [provider, setProvider] = useState('openai')
@@ -203,27 +135,25 @@ function App() {
   const [submitting, setSubmitting] = useState(false)
   const [submitMessage, setSubmitMessage] = useState('')
 
-  async function fetchJson<T>(path: string): Promise<T> {
+  const fetchJson = useCallback(async function fetchJson<T>(path: string): Promise<T> {
     const response = await fetch(`${API_BASE}${path}`)
     if (!response.ok) throw new Error(`API ${path} failed (${response.status})`)
     return response.json()
-  }
+  }, [])
 
-  async function loadDashboard() {
+  const loadDashboard = useCallback(async function loadDashboard() {
     setLoading(true)
     setError('')
     try {
-      const [statsData, websitesData, personasData, runsData, executionsData] = await Promise.all([
+      const [statsData, websitesData, personasData, executionsData] = await Promise.all([
         fetchJson<Stats>('/stats'),
         fetchJson<Website[]>('/websites'),
-        fetchJson<Persona[]>('/personas'),
-        fetchJson<Run[]>('/runs'),
+        fetchJson<PersonaData[]>('/personas'),
         fetchJson<PlaywrightExecution[]>('/playwright/executions?limit=500'),
       ])
       setStats(statsData)
       setWebsites(websitesData)
       setPersonas(personasData)
-      setRuns(runsData)
       // Any persona that has at least one saved script is in "stage 2" in the UI.
       const withScript = new Set<string>()
       for (const exec of executionsData || []) {
@@ -237,11 +167,11 @@ function App() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [fetchJson])
 
   useEffect(() => {
     loadDashboard()
-  }, [])
+  }, [loadDashboard])
 
   async function handleGenerate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -267,7 +197,7 @@ function App() {
     }
   }
 
-  function handleGenerateActions(persona: Persona) {
+  function handleGenerateActions(persona: PersonaData) {
     setWorkflowError('')
     setWorkflowMessage('')
     setActionsModalMode('generate')
@@ -275,12 +205,57 @@ function App() {
     setActionsModalOpen(true)
   }
 
-  function handleCheckActions(persona: Persona) {
+  function handleCheckActions(persona: PersonaData) {
     setWorkflowError('')
     setWorkflowMessage('')
     setActionsModalMode('check')
     setActionsPersona(persona)
     setActionsModalOpen(true)
+  }
+
+  async function handleDeletePersona(persona: PersonaData) {
+    const personaLabel = getDisplayPersonaName(persona.nom || persona.name || persona.id)
+    const confirmed = window.confirm(
+      `Delete ${personaLabel}? This will also remove its generated scenarios and execution history.`
+    )
+    if (!confirmed) return
+
+    setDeletingPersonaId(persona.id)
+    setWorkflowError('')
+    setWorkflowMessage(`Deleting ${personaLabel}...`)
+
+    try {
+      const response = await fetch(`${API_BASE}/personas/${persona.id}`, {
+        method: 'DELETE',
+      })
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}))
+        const msg = (payload as { detail?: string }).detail || `Delete failed (${response.status})`
+        throw new Error(msg)
+      }
+
+      setPersonas((prev) => prev.filter((candidate) => candidate.id !== persona.id))
+      setPersonasWithScript((prev) => {
+        const next = new Set(prev)
+        next.delete(persona.id)
+        return next
+      })
+      if (selectedPersona?.id === persona.id) {
+        setSelectedPersona(null)
+        setIsDetailModalOpen(false)
+      }
+      if (actionsPersona?.id === persona.id) {
+        setActionsPersona(null)
+        setActionsModalOpen(false)
+      }
+      setWorkflowMessage(`Deleted ${personaLabel}.`)
+      await loadDashboard()
+    } catch (err) {
+      setWorkflowError(err instanceof Error ? err.message : 'Failed to delete persona')
+      setWorkflowMessage('')
+    } finally {
+      setDeletingPersonaId(null)
+    }
   }
 
   async function loadActionsFromPlanner(personaId: string): Promise<ActionsLoadResult> {
@@ -306,12 +281,12 @@ function App() {
     }
   }
 
-  function buildSubmitHandler(persona: Persona, mode: 'generate' | 'check') {
+  function buildSubmitHandler(persona: PersonaData, mode: 'generate' | 'check') {
     // Capture the persona once via closure so the submit path is immune to
     // any state changes that happen while the modal is open.
     return async function submitForPersona(actions: string[]): Promise<void> {
       const personaLabel = persona.nom || persona.name || 'persona'
-      console.log('[workflow] submitting actions for', persona.id, actions)
+
 
       // Step 1 — persist accepted actions. Any failure here throws so the
       // modal keeps the user's edits and displays the error in-place.
@@ -326,35 +301,31 @@ function App() {
         console.error('[workflow] PUT /actions failed:', msg)
         throw new Error(msg)
       }
-      console.log('[workflow] PUT /actions OK')
+
 
       // Reflect the saved actions in the current UI immediately so reopening
       // the modal or detail view does not show stale generated steps.
+      const withSavedActions = (candidate: PersonaData): PersonaData => ({
+        ...candidate,
+        actions_site: actions,
+        scenario: candidate.scenario
+          ? {
+              ...candidate.scenario,
+              key_actions: actions,
+            }
+          : candidate.scenario,
+      })
+
       setPersonas((prev) =>
         prev.map((candidate) =>
-          candidate.id === persona.id
-            ? {
-                ...candidate,
-                actions_site: actions,
-              }
-            : candidate
+          candidate.id === persona.id ? withSavedActions(candidate) : candidate
         )
       )
       setActionsPersona((prev) =>
-        prev && prev.id === persona.id
-          ? {
-              ...prev,
-              actions_site: actions,
-            }
-          : prev
+        prev && prev.id === persona.id ? withSavedActions(prev) : prev
       )
       setSelectedPersona((prev) =>
-        prev && prev.id === persona.id
-          ? {
-              ...prev,
-              actions_site: actions,
-            }
-          : prev
+        prev && prev.id === persona.id ? withSavedActions(prev) : prev
       )
 
       if (mode === 'check') {
@@ -408,7 +379,7 @@ function App() {
       }
 
       const payload = (await scriptResponse.json()) as PlaywrightRunResponse
-      console.log('[workflow] /playwright/generate OK:', payload.execution_id, payload.status)
+
 
       setGeneratingScriptForId(null)
 
@@ -417,26 +388,6 @@ function App() {
         const msg = `Script generation failed for ${personaLabel}: ${payload.error_message || 'unknown error'}`
         setWorkflowError(msg)
         throw new Error(msg)
-      }
-
-      // Display scenario in readable format if available
-      if (payload.scenario) {
-        const scenarioName = payload.scenario.name || 'Test Scenario'
-        const steps = payload.scenario.key_actions || []
-        const criteria = payload.scenario.success_criteria || []
-
-        let scenarioDisplay = `🎯 Scenario: ${scenarioName}\n\n`
-        scenarioDisplay += 'Steps:\n'
-        steps.forEach((step, i) => {
-          scenarioDisplay += `${i + 1}. ${step}\n`
-        })
-        if (criteria.length > 0) {
-          scenarioDisplay += '\n✓ Success when:\n'
-          criteria.forEach((c) => {
-            scenarioDisplay += `- ${c}\n`
-          })
-        }
-        console.log('[workflow] Scenario preview:', scenarioDisplay)
       }
 
       // Success — flip the persona into "stage 2", close the modal, refresh.
@@ -475,7 +426,7 @@ function App() {
     return (await detailResponse.json()) as PlaywrightExecution
   }
 
-  async function handleViewScript(persona: Persona) {
+  async function handleViewScript(persona: PersonaData) {
     setPwRunMessage('')
     setScriptPersonaName(persona.nom || persona.name || 'Unknown')
     setScriptPersonaUrl(persona.website_domain ? `https://${persona.website_domain}` : '')
@@ -492,6 +443,8 @@ function App() {
         status: execution.status,
         generated_script: execution.generated_script,
         execution_log: Array.isArray(execution.execution_log) ? execution.execution_log : [],
+        langfuse_trace_id: execution.langfuse_trace_id,
+        langfuse_trace_url: execution.langfuse_trace_url,
         error_message: execution.error_message,
         duration_ms: execution.duration_ms || 0,
         has_screenshot: Boolean(execution.screenshot_base64),
@@ -503,7 +456,7 @@ function App() {
     }
   }
 
-  async function handleExecuteScript(persona: Persona) {
+  async function handleExecuteScript(persona: PersonaData) {
     setRunningScriptPersonaId(persona.id)
     setPwRunMessage('Running... Step 0 completed')
     setScriptPersonaName(persona.nom || persona.name || 'Unknown')
@@ -518,7 +471,7 @@ function App() {
         setPwRunMessage('No scenario found. Generating...')
 
         // First save actions if not already saved
-        const actionsToSave = persona.actions_site || []
+        const actionsToSave = persona.scenario?.key_actions || persona.actions_site || []
         if (actionsToSave.length === 0) {
           // Generate actions first
           const actionsResponse = await fetch(`${API_BASE}/personas/${persona.id}/generate-actions`, {
@@ -632,7 +585,7 @@ function App() {
     }
   }
 
-  function handlePersonaClick(persona: Persona) {
+  function handlePersonaClick(persona: PersonaData) {
     setSelectedPersona(persona)
     setIsDetailModalOpen(true)
   }
@@ -684,10 +637,6 @@ function App() {
         <article className="stat-card">
           <h3>Personas</h3>
           <p>{stats?.personas ?? 0}</p>
-        </article>
-        <article className="stat-card">
-          <h3>Test Runs</h3>
-          <p>{stats?.test_runs ?? 0}</p>
         </article>
         <article className="stat-card">
           <h3>Script Runs</h3>
@@ -752,9 +701,23 @@ function App() {
         </article>
 
         <article className="panel">
-          <h2>Personas</h2>
+          <div className="panel-heading-row">
+            <div>
+              <h2>Personas</h2>
+              <small>{showAllPersonas ? `${personas.length} total` : `Showing recent ${Math.min(8, personas.length)} of ${personas.length}`}</small>
+            </div>
+            {personas.length > 8 && (
+              <button
+                type="button"
+                className="panel-toggle-btn"
+                onClick={() => setShowAllPersonas((current) => !current)}
+              >
+                {showAllPersonas ? 'Show Recent' : 'Show All'}
+              </button>
+            )}
+          </div>
           <ul className="list">
-            {personas.slice(0, 8).map((persona) => (
+            {(showAllPersonas ? personas : personas.slice(0, 8)).map((persona) => (
               <li
                 key={persona.id}
                 style={{ cursor: 'pointer' }}
@@ -836,6 +799,22 @@ function App() {
                         </button>
                       </>
                     )}
+                    <button
+                      type="button"
+                      className="delete-persona-btn"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleDeletePersona(persona)
+                      }}
+                      disabled={
+                        deletingPersonaId === persona.id ||
+                        runningScriptPersonaId === persona.id ||
+                        generatingScriptForId === persona.id
+                      }
+                      title="Delete this persona and its related scenario history"
+                    >
+                      {deletingPersonaId === persona.id ? 'Deleting...' : 'Delete'}
+                    </button>
                   </div>
                 </div>
               </li>
@@ -857,56 +836,6 @@ function App() {
             </p>
           )}
         </article>
-
-        <article className="panel full-width">
-          <h2>Recent Runs</h2>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Persona</th>
-                  <th>Website</th>
-                  <th>Status</th>
-                  <th>Steps</th>
-                  <th>Duration</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {runs.slice(0, 12).map((run) => (
-                  <tr key={run.id}>
-                    <td>{run.persona_name}</td>
-                    <td>{run.website}</td>
-                    <td>{run.status}</td>
-                    <td>{run.steps_count}</td>
-                    <td>{run.duration ? `${run.duration.toFixed(1)}s` : '-'}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="trace-btn"
-                        onClick={() => setSelectedRunId(run.id)}
-                      >
-                        View Trace
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </article>
-
-        {selectedRunId && (
-          <div className="trace-panel">
-            <div className="trace-panel-header">
-              <h2>Trace Viewer</h2>
-              <button type="button" className="close-btn" onClick={() => setSelectedRunId(null)}>
-                ✕
-              </button>
-            </div>
-            <TraceViewer runId={selectedRunId} />
-          </div>
-        )}
 
         {/* Test Configuration Wizard Modal */}
         {showWizard && (
@@ -944,7 +873,7 @@ function App() {
               comportements_specifiques: selectedPersona.comportements_specifiques,
               motivation_principale: selectedPersona.motivation_principale,
               douleurs: selectedPersona.douleurs,
-              actions_site: selectedPersona.actions_site,
+              actions_site: selectedPersona.scenario?.key_actions || selectedPersona.actions_site,
               scenario: selectedPersona.scenario,
               patterns_comportement: selectedPersona.patterns_comportement,
               exploration_fonctionnalites: selectedPersona.exploration_fonctionnalites,
@@ -967,6 +896,7 @@ function App() {
           durationMs={scriptResult.duration_ms ?? 0}
           errorMessage={scriptResult.error_message}
           screenshotBase64={scriptResult.screenshot_base64}
+          langfuseTraceUrl={scriptResult.langfuse_trace_url}
           onClose={() => setScriptModalOpen(false)}
           onScriptUpdated={(newScript) => {
             setScriptResult((prev) => (prev ? { ...prev, generated_script: newScript } : prev))
@@ -980,6 +910,8 @@ function App() {
               execution_log: Array.isArray(result.execution_log)
                 ? result.execution_log
                 : (Array.isArray(result.steps_detail) ? result.steps_detail : []),
+              langfuse_trace_id: result.langfuse_trace_id,
+              langfuse_trace_url: result.langfuse_trace_url,
               error_message: result.error_message,
               duration_ms: Number.isFinite(result.duration_ms) ? (result.duration_ms as number) : 0,
               has_screenshot: Boolean(result.screenshot_base64),
@@ -993,9 +925,10 @@ function App() {
       {actionsModalOpen && actionsPersona && (
         <CheckActionsModal
           personaName={actionsPersona.nom || actionsPersona.name || 'Unknown'}
-          initialActions={actionsPersona.actions_site || actionsPersona.scenario?.key_actions || []}
+          initialActions={actionsPersona.scenario?.key_actions || actionsPersona.actions_site || []}
           onLoadActions={
-            actionsModalMode === 'generate'
+            actionsModalMode === 'generate' &&
+            (!actionsPersona.scenario?.key_actions || actionsPersona.scenario.key_actions.length === 0)
               ? () => loadActionsFromPlanner(actionsPersona.id)
               : undefined
           }

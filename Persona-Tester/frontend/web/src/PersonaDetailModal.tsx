@@ -1,72 +1,7 @@
 import { useEffect } from 'react'
+import { getDisplayPersonaName, getDisplayPersonaTitle } from './utils/personaDisplay'
+import type { PersonaData } from './types'
 
-interface PersonaData {
-  id: string
-  nom?: string
-  persona_title?: string
-  persona_type?: string
-  objectif?: string
-  device?: string
-  vitesse_navigation?: string
-  sensibilite_prix?: string
-  tolerance_erreurs?: string
-  patience_attente_sec?: number
-  style_navigation?: string
-  comportements_specifiques?: string[]
-  motivation_principale?: string
-  douleurs?: string[]
-  actions_site?: string[]
-  scenario?: {
-    name?: string
-    objectif?: string
-    description?: string
-    key_actions?: string[]
-    success_criteria?: string[]
-  }
-  patterns_comportement?: string[]
-  exploration_fonctionnalites?: string[]
-  general_description?: string
-  description?: string
-  behavioral_profile?: {
-    summary?: string
-    navigation_pattern?: string
-    decision_style?: string
-    exploration_depth?: string
-    friction_tolerance?: string
-    attention_style?: string
-    exit_behavior?: string
-    risk_appetite?: string
-    patience_pattern?: string
-    quitting_rule?: string
-    detail_focus?: string
-    confidence_threshold?: string
-  }
-}
-
-function getDisplayPersonaName(value?: string | null): string {
-  if (!value) return 'Unknown Persona'
-  const normalized = value.replace(/\s+/g, ' ').trim()
-  const stripped = normalized.replace(/\s*[-–—]\s*(?:Navigateur|Acheteur|Client|Voyageur)\b.*$/i, '')
-  return stripped.replace(/\s*[-–—].*$/i, '').trim()
-}
-
-function getDisplayPersonaTitle(persona: PersonaData): string {
-  const candidates = [
-    persona.persona_title,
-    persona.persona_type,
-    persona.behavioral_profile?.summary,
-    persona.general_description,
-    persona.description,
-  ]
-
-  for (const candidate of candidates) {
-    if (candidate && candidate.trim()) {
-      return candidate.trim()
-    }
-  }
-
-  return 'Generated persona'
-}
 
 interface PersonaDetailModalProps {
   persona: PersonaData
@@ -75,11 +10,17 @@ interface PersonaDetailModalProps {
 
 export function PersonaDetailModal({ persona, onClose }: PersonaDetailModalProps) {
   const displayedActions =
-    persona.actions_site &&
-    Array.isArray(persona.actions_site) &&
-    persona.actions_site.length > 0
-      ? persona.actions_site
-      : persona.scenario?.key_actions || []
+    persona.scenario?.key_actions &&
+    Array.isArray(persona.scenario.key_actions) &&
+    persona.scenario.key_actions.length > 0
+      ? persona.scenario.key_actions
+      : persona.actions_site || []
+  const displayedActionsTitle =
+    persona.scenario?.key_actions &&
+    Array.isArray(persona.scenario.key_actions) &&
+    persona.scenario.key_actions.length > 0
+      ? 'Test Scenario Steps'
+      : 'Likely Site Actions'
 
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
@@ -174,10 +115,10 @@ export function PersonaDetailModal({ persona, onClose }: PersonaDetailModalProps
               </div>
             )}
 
-            {/* Test Actions - Step by step what they'll do */}
+            {/* Scenario steps when available; otherwise persona-level likely actions */}
             {displayedActions.length > 0 && (
               <div className="detail-section">
-                <h3 className="section-title">⚡ Test Actions (Steps)</h3>
+                <h3 className="section-title">⚡ {displayedActionsTitle}</h3>
                 <ol className="detail-list actions-list">
                   {displayedActions.map((action, idx) => (
                     <li key={idx}>{action}</li>

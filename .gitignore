@@ -1,0 +1,31 @@
+# Local databases and runtime state
+*.db
+*.sqlite
+*.sqlite3
+auth_state*.json
+output/
+
+# Local environments and generated dependencies
+.venv/
+venv/
+env/
+node_modules/
+dist/
+.playwright-mcp/
+Persona-Tester/.playwright-mcp/
+ui-sprint1/node_modules/
+
+# Logs and caches
+*.log
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db-wal
+*.db-shm
+
+# OS / IDE noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/

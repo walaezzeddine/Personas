@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 import os
+from urllib.parse import urlparse
 from dotenv import load_dotenv
 
 from .website_analyzer import WebsiteAnalyzer
@@ -31,13 +32,13 @@ class CrawlerOrchestrator:
     def __init__(
         self,
         crawler_folder: Optional[str] = None,
-        analyzer_provider: str = "openai",
+        analyzer_provider: Optional[str] = None,
         analyzer_model: Optional[str] = None,
     ):
         """
         Args:
             crawler_folder: Path to crawler/ root (auto-detected if None)
-            analyzer_provider: LLM provider for WebsiteAnalyzer ('openai', 'ollama', 'google', 'github')
+            analyzer_provider: LLM provider for WebsiteAnalyzer ('openai', 'ollama', 'google', 'github', 'groq')
             analyzer_model: LLM model name (uses provider default if None)
         """
         if crawler_folder is None:
@@ -53,15 +54,26 @@ class CrawlerOrchestrator:
         self.results_json = self.crawler_folder / "output" / "results.json"
         self.main_py = self.crawler_folder / "main.py"
 
+        resolved_provider = analyzer_provider or os.getenv("LLM_PROVIDER", "openai")
+
         self.analyzer = WebsiteAnalyzer(
-            provider=analyzer_provider,
+            provider=resolved_provider,
             model=analyzer_model,
         )
 
     @staticmethod
+    def _normalize_url(url: str) -> str:
+        normalized = str(url or "").strip()
+        if normalized and not normalized.startswith(("http://", "https://")):
+            normalized = "https://" + normalized
+        return normalized.rstrip("/")
+
+    @staticmethod
     def _build_crawler_env(
+        website_url: str,
         credentials: Dict[str, str],
         objective: str | None = None,
+        login_url: str | None = None,
     ) -> Dict[str, str]:
         """
         Build a stable subprocess environment for the crawler.
@@ -74,6 +86,12 @@ class CrawlerOrchestrator:
         env = os.environ.copy()
         env["SITE_USERNAME"] = credentials["username"]
         env["SITE_PASSWORD"] = credentials["password"]
+        env["CRAWL_BASE_URL"] = website_url
+        env["CRAWL_LOGIN_URL"] = login_url or website_url
+
+        domain = urlparse(website_url).netloc or "site"
+        safe_domain = "".join(char if char.isalnum() else "_" for char in domain).strip("_")
+        env["CRAWL_SESSION_STATE_FILE"] = f"output/auth_state_{safe_domain or 'site'}.json"
         if objective:
             env["CRAWL_OBJECTIVE"] = objective
 
@@ -95,6 +113,7 @@ class CrawlerOrchestrator:
         credentials: Dict[str, str],
         objective: str | None = None,
         timeout_seconds: int = 300,
+        login_url: str | None = None,
     ) -> Dict[str, Any]:
         """
         Execute the full pipeline:
@@ -113,6 +132,11 @@ class CrawlerOrchestrator:
         """
         print(f"🚀 Starting authenticated crawl pipeline for {website_url}")
 
+        website_url = self._normalize_url(website_url)
+        login_url = self._normalize_url(login_url) if login_url else website_url
+        if not website_url:
+            raise ValueError("website_url is required for authenticated crawling")
+
         # Validate credentials
         if not credentials.get("username") or not credentials.get("password"):
             raise ValueError("credentials dict must have 'username' and 'password'")
@@ -122,7 +146,12 @@ class CrawlerOrchestrator:
             raise FileNotFoundError(f"crawler/main.py not found: {self.main_py}")
 
         # Set environment variables for the crawler
-        env = self._build_crawler_env(credentials, objective=objective)
+        env = self._build_crawler_env(
+            website_url=website_url,
+            credentials=credentials,
+            objective=objective,
+            login_url=login_url,
+        )
 
         # Run crawler subprocess
         try:
@@ -179,6 +208,11 @@ class CrawlerOrchestrator:
                 pages=pages,
                 website_url=website_url,
             )
+            if str(analysis.get("analysis_status") or "").endswith("fallback"):
+                print(
+                    "   ! Analysis degraded: "
+                    + str(analysis.get("analysis_warning") or analysis.get("error") or "fallback context used")
+                )
             print(f"   ✓ Analysis complete")
             return analysis
 
@@ -191,9 +225,10 @@ async def run_authenticated_crawl_and_analyze_async(
     credentials: Dict[str, str],
     objective: str | None = None,
     crawler_folder: Optional[str] = None,
-    analyzer_provider: str = "openai",
+    analyzer_provider: Optional[str] = None,
     analyzer_model: Optional[str] = None,
     timeout_seconds: int = 300,
+    login_url: str | None = None,
 ) -> Dict[str, Any]:
     """
     Async wrapper for the orchestrator (for use in FastAPI endpoints).
@@ -202,7 +237,7 @@ async def run_authenticated_crawl_and_analyze_async(
         website_url: The website to crawl
         credentials: Dict with 'username' and 'password'
         crawler_folder: Path to crawler/ root (auto-detected if None)
-        analyzer_provider: LLM provider
+        analyzer_provider: LLM provider (defaults to LLM_PROVIDER env var)
         analyzer_model: LLM model name
         timeout_seconds: Timeout for crawler subprocess
         
@@ -216,7 +251,7 @@ async def run_authenticated_crawl_and_analyze_async(
     )
     
     # Run in a thread pool to avoid blocking the event loop
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         None,
         orchestrator.run_authenticated_crawl_and_analyze,
@@ -224,4 +259,5 @@ async def run_authenticated_crawl_and_analyze_async(
         credentials,
         objective,
         timeout_seconds,
+        login_url,
     )
